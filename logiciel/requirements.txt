@@ -1,0 +1,7 @@
+pyserial>=3.5
+numpy>=2.0
+scipy>=1.14
+matplotlib>=3.9
+PySide6-Essentials>=6.8
+pyqtgraph>=0.13.7
+openpyxl>=3.1

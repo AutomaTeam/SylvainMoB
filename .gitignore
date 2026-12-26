@@ -1,0 +1,16 @@
+# Environnement Python local (à refaire sur chaque PC)
+logiciel/.venv/
+logiciel/.python313/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.coverage
+
+# Fabriqué par logiciel/construire_exe.py
+/BancPuissance/
+logiciel/build/
+firmware/test_simavr/.pio/
+
+# Versions livrées (gardées dans le dossier, pas dans Git)
+/BancPuissance_Mobylette_*.zip

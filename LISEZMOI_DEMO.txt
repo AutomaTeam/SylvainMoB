@@ -1,0 +1,41 @@
+BANC DE PUISSANCE POUR MOBYLETTE - VERSION DEMO
+================================================
+
+Pour lancer : décompresser le zip, puis double-cliquer sur Lancer_DEMO.bat.
+Windows 10 ou 11, rien à installer, pas besoin de banc ni d'Arduino.
+
+Au premier lancement, la démo prépare 19 tirs (une quinzaine de secondes).
+Si Windows affiche « Windows a protégé votre ordinateur » : « Informations
+complémentaires », puis « Exécuter quand même » (le logiciel n'est pas signé).
+
+Ce que contient la démo
+-----------------------
+Un faux historique de deux séances de réglage d'une mobylette à variateur.
+Les valeurs sont SIMULÉES : elles servent à montrer le logiciel, pas à régler
+une vraie mobylette.
+
+  - Il y a 3 jours : galets du variateur 6 g (origine) -> 5 g -> 4,5 g -> retour aux 5 g
+  - Aujourd'hui    : référence 5 g -> gicleur 72 -> gicleur 75
+Le banc de démo a un thermocouple et une sonde lambda : le gicleur 70
+d'origine est un peu pauvre en haut du régime, le 72 correct, le 75 trop riche.
+
+À regarder
+----------
+  - Journal de réglage : le meilleur réglage, le prochain essai conseillé,
+    chaque tir de la séance. En haut, choisir l'autre séance.
+  - Comparaison : bouton « Comparer ces tirs » dans le journal.
+  - Historique : les 19 tirs ; double-clic pour en ouvrir un.
+  - Analyse du tir, onglet Conseils : ce que le logiciel conclut d'un tir ;
+    onglet Richesse : l'AFR de la sonde lambda en fonction du régime.
+  - Journal de réglage, bouton « Rapport PDF » : la séance en un PDF.
+  - Tableau de bord : bouton Simulateur, puis « Jouer un tir complet »,
+    pour voir un tir se dérouler en direct ; « Grand affichage » pour les
+    chiffres en très gros.
+  - Câblage : changer le montage (par exemple « Partir d'un modèle... »,
+    « Schéma du PDF tel quel ») et voir le schéma et le contrôle s'adapter.
+  - Dépannage : « Commencer la vérification » avec le simulateur, puis
+    recommencer après avoir choisi une « Panne simulée ».
+
+Tout est rangé dans un dossier à part (%TEMP%\BancPuissance_DEMO).
+Pour repartir de la démo d'origine, supprimer ce dossier. Une démo d'une
+version précédente y est remplacée toute seule.
