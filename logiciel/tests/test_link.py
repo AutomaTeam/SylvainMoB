@@ -1,6 +1,10 @@
 """La liaison série réelle, sur un port en boucle de pyserial (pas d'UNO nécessaire)."""
+import threading
 import time
 
+import pytest
+
+from banc import link as link_module
 from banc.config import Config
 from banc.link import Link
 
@@ -80,4 +84,67 @@ def test_reprise_apres_deconnexion():
     link.connect_simulator(config)
     assert wait_for(lambda: link.stats.firmware != "")
     assert link.connected
+    link.disconnect()
+
+
+class SlowPort:
+    """Port dont l'ouverture ou la lecture traîne, et qui surveille qui le ferme."""
+
+    def __init__(self, read_s=0.05):
+        self.read_s, self.reading, self.writing = read_s, False, False
+        self.closed_by, self.unsafe = "", False
+        self.in_waiting = 0
+
+    def read(self, _size):
+        self.reading = True
+        time.sleep(self.read_s)
+        self.reading = False
+        return b""
+
+    def write(self, _data):
+        self.writing = True
+        time.sleep(0.05)
+        self.writing = False
+
+    def close(self):
+        self.unsafe |= self.reading or self.writing
+        self.closed_by = threading.current_thread().name
+
+
+def test_the_port_is_never_closed_while_in_use(monkeypatch):
+    ports = []
+    monkeypatch.setattr(link_module.serial, "serial_for_url", lambda *a, **k: ports.append(SlowPort()) or ports[-1])
+    link = Link()
+    for _ in range(5):
+        link.connect_serial("COM5", Config())
+        writers = [threading.Thread(target=link.send, args=("PING",)) for _ in range(4)]
+        for writer in writers:
+            writer.start()
+        time.sleep(0.02)
+        link.disconnect()
+        for writer in writers:
+            writer.join()
+    assert len(ports) == 5
+    assert all(port.closed_by == "lecture-serie" and not port.unsafe for port in ports)
+
+
+def test_a_driver_that_never_answers_does_not_freeze(monkeypatch):
+    release, late, idle = threading.Event(), SlowPort(), []
+    monkeypatch.setattr(link_module, "OPEN_TIMEOUT_S", 0.3)
+    monkeypatch.setattr(link_module.serial, "serial_for_url", lambda *a, **k: release.wait(5) and late)
+    link = Link()
+    with pytest.raises(link_module.serial.SerialException, match="ne répond pas"):
+        link.connect_serial("COM5", Config(), lambda: idle.append(1))
+    assert len(idle) > 3 and not link.connected
+    release.set()
+    assert wait_for(lambda: late.closed_by), "un port ouvert trop tard doit être refermé"
+
+
+def test_unexpected_read_error_is_a_lost_link(monkeypatch):
+    port = SlowPort()
+    port.read = lambda _size: None + 1
+    monkeypatch.setattr(link_module.serial, "serial_for_url", lambda *a, **k: port)
+    link = Link()
+    link.connect_serial("COM5", Config())
+    assert wait_for(lambda: not link.connected) and "Liaison perdue" in link.error
     link.disconnect()

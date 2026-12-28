@@ -5,11 +5,11 @@ le firmware horodate les impulsions, le PC calcule et affiche tout.
 
 ## Démarrer
 
-**Version 3.1** · [Guide de mise en service R4 et de nettoyage des tirs](GUIDE_V3.txt).
+**Version 3.1.1** · [Guide de mise en service R4 et de nettoyage des tirs](GUIDE_V3.txt).
 
 Sur **UNO R4 Minima**, ouvrir le croquis `firmware/BancPuissance_UNO/BancPuissance_UNO.ino`
 dans Arduino IDE et choisir la carte UNO R4 Minima. Le téléversement intégré est réservé à la R3.
-Le bouton USB programmable envoie **F8**. La R4 accepte aussi un poussoir entre D4 et GND.
+Le bouton USB peut envoyer **Entrée**, **F8** ou Espace. La R4 accepte aussi un poussoir entre D4 et GND.
 La **carte ardyno** (2STROKESTUFFING), enfichée sur la R3 ou la R4, est reconnue par le firmware 2.4 : voir
 [Carte ardyno](#carte-ardyno).
 Dans Analyse, délimitez la montée en vitesse puis choisissez **Garder la zone en copie**.
@@ -24,7 +24,8 @@ maintenez Ctrl en cliquant sur les lignes puis choisissez **Comparer la sélecti
 Changer de filtre efface la sélection. Après une copie manuelle de fichiers dans le dossier,
 cliquez sur **Actualiser**.
 
-Double-cliquer sur **`Lancer_BancPuissance.bat`**. Rien à installer.
+Dans le ZIP Windows publié, double-cliquer sur **`BancPuissance.exe`** en gardant `_internal` à côté : rien à installer.
+Depuis les sources, **`Lancer_BancPuissance.bat`**.
 
 Pour le découvrir sans matériel : **Tableau de bord**, puis **Simulateur**, puis **Jouer un tir complet**.
 Tout ce qui vient du simulateur est marqué « simulé », y compris dans les rapports.
@@ -148,7 +149,7 @@ tout seul, sinon la vitesse ou le régime pourrait plafonner sans prévenir.
    mesurés. Avec un thermocouple, la température remplace le décompte : moteur froid sous 80 °C, trop chaud
    au-delà de 230 °C, ou à plus de 10 °C des tirs précédents de la séance. Rien n'est bloquant.
    Un bip marque l'armement, le départ et la fin du tir, la fin du repos et une alerte de montage (à couper dans
-   **Réglages**). **Grand affichage** ouvre les chiffres en très gros, lisibles depuis la selle (Espace démarre ou
+   **Réglages**). **Grand affichage** ouvre les chiffres en très gros, lisibles depuis la selle (Espace ou Entrée démarre ou
    arrête le tir, F11 plein écran).
 4. **Analyse > Conseils de réglage** : pistes tirées du tir.
    - **Embrayage** : régime de décollage, à comparer au couple et à la puissance maximaux. Il est jugé trop tôt, bien
@@ -313,6 +314,13 @@ Le dossier `historique/` contient les deux programmes utilisés avant le logicie
 `Comparer_tirs_V10.py`, gardés pour mémoire. Leur fichier `LISEZMOI.md` détaille ce qu'ils ont apporté (le rouleau de
 125 mm, le format de leurs CSV, que le logiciel relit) et ce que leur analyse a montré. En particulier, **l'inertie de
 4,0 kg·m² de V11 est à vérifier** : pour un rouleau d'acier plein de 125 mm, elle demanderait plus de 20 m de long.
+
+## Vérifications de la version 3.1.1
+
+Fermeture brutale signalée à la connexion de l'Arduino sous Windows 10, **non reproduite**. Points fragiles corrigés :
+le port n'est plus fermé pendant une lecture ou un envoi, son ouverture ne fige plus la fenêtre, et chaque étape est
+notée dans `plantage.log`. 379 tests Python réussis, connexions rejouées avec une fausse carte R4, bouton USB en Entrée simulé. Aucun essai sur une
+vraie carte ni sous Windows 10.
 
 ## Vérifications de la version 3.1
 

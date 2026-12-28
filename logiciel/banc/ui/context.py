@@ -69,7 +69,11 @@ class AppContext(QObject):
         return self._library.copy()
 
     def save_config(self) -> None:
-        save_config(self.cfg)
+        try:
+            save_config(self.cfg)
+        except OSError as exc:
+            logging.exception("Réglages non enregistrés")
+            self.toast.emit(f"Réglages non enregistrés : {exc}")
         self.config_changed.emit()
 
     def open_run(self, run: SavedRun, result: RunResult | None = None) -> None:

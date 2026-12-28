@@ -5,8 +5,9 @@ import time
 
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (QApplication, QDialog, QButtonGroup, QFrame, QHBoxLayout, QLabel, QMainWindow, QPushButton,
-                               QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QComboBox, QDialog, QFrame, QHBoxLayout,
+                               QLabel, QLineEdit, QMainWindow, QPlainTextEdit, QPushButton, QScrollArea,
+                               QStackedWidget, QVBoxLayout, QWidget)
 
 from .. import APP_NAME, APP_VERSION
 from . import theme
@@ -114,6 +115,12 @@ class MainWindow(QMainWindow):
         self.usb_shortcut.setAutoRepeat(False)
         self.usb_shortcut.activated.connect(self.dashboard.usb_run)
         self.space_shortcut.activated.connect(self.dashboard.toggle_run)
+        # Beaucoup de boutons USB envoient Entrée : elle commande le tir, sauf là où elle sert à autre chose
+        self.enter_shortcuts = [QShortcut(QKeySequence(key), self) for key in (Qt.Key.Key_Return, Qt.Key.Key_Enter)]
+        for shortcut in self.enter_shortcuts:
+            shortcut.setAutoRepeat(False)
+            shortcut.activated.connect(self.dashboard.usb_run)
+        QApplication.instance().focusChanged.connect(self._update_enter)
         self.go_to("dashboard")
         full = QShortcut(QKeySequence(Qt.Key.Key_F11), self)
         full.activated.connect(lambda: self.showNormal() if self.isFullScreen() else self.showFullScreen())
@@ -245,8 +252,19 @@ class MainWindow(QMainWindow):
         self.toast.show()
         self._toast_timer.start(5000)
 
+    def _update_enter(self, *_args) -> None:
+        """Entrée ne commande le tir que si un appui agirait, et jamais pendant une saisie."""
+        focus = self.focusWidget()
+        typing = (isinstance(focus, (QLineEdit, QPlainTextEdit, QAbstractSpinBox)) or
+                  (isinstance(focus, QComboBox) and focus.isEditable()))
+        enabled = not typing and self.dashboard.can_usb_run()
+        for shortcut in self.enter_shortcuts:
+            if shortcut.isEnabled() != enabled:
+                shortcut.setEnabled(enabled)
+
     def _tick(self) -> None:
         self.dashboard.tick()
+        self._update_enter()
         self._tick_count += 1
         if self._tick_count % 6 == 0:
             link = self.ctx.link

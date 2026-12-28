@@ -18,12 +18,59 @@ from .simulator import SimFaults, VirtualArduino, VirtualBench
 
 BAUD = 115200
 WRITE_TIMEOUT_S = 0.5  # sans limite, une carte bloquée figerait toute la fenêtre
+OPEN_TIMEOUT_S = 6.0
 BOOT_TIMEOUT_S = 4.0  # l'UNO redémarre à l'ouverture du port (contrairement au Yún)
 ARDUINO_VIDS = {0x2341, 0x2A03, 0x1A86, 0x0403, 0x10C4}
 # Identifiants USB des cartes Arduino d'origine ; un clone à puce CH340 ou FTDI ne dit pas son modèle
 USB_BOARDS = {(0x2341, 0x0069): "R4M", (0x2341, 0x0369): "R4M", (0x2341, 0x1002): "R4W", (0x2341, 0x006D): "R4W",
               (0x2341, 0x0043): "R3", (0x2341, 0x0001): "R3", (0x2A03, 0x0043): "R3", (0x2341, 0x0243): "R3"}
 WIRING_CODES = {"auto": "A", "ardyno": "1", "aucun": "0"}
+
+
+def no_trace(_text: str) -> None:
+    pass
+
+
+# main.py y branche plantage.log : si le logiciel se ferme d'un coup, la dernière étape dit où il en était
+trace = no_trace
+
+
+def open_port(device: str, idle=None) -> serial.Serial:
+    """Ouvre le port sans figer la fenêtre : un pilote USB peut mettre longtemps à répondre.
+
+    idle est appelé pendant l'attente. Lève serial.SerialException si l'ouverture échoue ou tarde trop."""
+    box: dict = {}
+    done, lock = threading.Event(), threading.Lock()
+
+    def work() -> None:
+        port, error = None, None
+        try:
+            port = serial.serial_for_url(device, BAUD, timeout=0.05, write_timeout=WRITE_TIMEOUT_S)
+        except (serial.SerialException, OSError) as exc:
+            error = exc
+        except Exception as exc:
+            logging.exception("Ouverture du port série")
+            error = serial.SerialException(str(exc))
+        with lock:
+            abandoned = box.get("abandoned", False)
+            box.update(port=port, error=error)
+            done.set()
+        if abandoned and port is not None:
+            port.close()
+
+    threading.Thread(target=work, name="ouverture-port", daemon=True).start()
+    deadline = time.monotonic() + OPEN_TIMEOUT_S
+    while not done.wait(0.02):
+        if time.monotonic() > deadline:
+            with lock:
+                if not done.is_set():
+                    box["abandoned"] = True
+                    raise serial.SerialException(f"{device} ne répond pas. Débranchez et rebranchez le câble USB.")
+        if idle is not None:
+            idle()
+    if box["error"] is not None:
+        raise box["error"]
+    return box["port"]
 
 
 @dataclass
@@ -91,32 +138,41 @@ class Link:
         self.parser = StreamParser(self.store)
         self.error = ""
         self.warning = ""
-        self._stop.clear()
+        # Un par connexion : un ancien fil de lecture attardé ne doit pas repartir avec la suivante
+        self._stop = threading.Event()
 
-    def connect_serial(self, device: str, cfg: Config) -> None:
+    def connect_serial(self, device: str, cfg: Config, idle=None) -> None:
         """Ouvre le port. Lève serial.SerialException si l'ouverture échoue."""
         self.disconnect()
+        trace(f"ouverture de {device}")
+        port = open_port(device, idle)
+        trace("port ouvert")
         self._reset_state()
-        self._serial = serial.serial_for_url(device, BAUD, timeout=0.05, write_timeout=WRITE_TIMEOUT_S)
+        self._serial = port
         self.simulated = False
         self.connected = True
-        self._thread = threading.Thread(target=self._read_serial, name="lecture-serie", daemon=True)
+        self._thread = threading.Thread(target=self._read_serial, args=(port, self._stop), name="lecture-serie", daemon=True)
         self._thread.start()
-        threading.Thread(target=self._handshake, args=(cfg,), name="demarrage-uno", daemon=True).start()
+        threading.Thread(target=self._handshake, args=(cfg, self.parser), name="demarrage-uno", daemon=True).start()
 
-    def _handshake(self, cfg: Config) -> None:
-        if not self.parser.ready.wait(BOOT_TIMEOUT_S):
+    def _handshake(self, cfg: Config, parser: StreamParser) -> None:
+        ready = parser.ready.wait(BOOT_TIMEOUT_S)
+        if self.parser is not parser or not self.connected:
+            return  # déconnecté entre-temps
+        if not ready:
             # Port déjà actif ou reset absent : on interroge directement
             self.send("PING")
-            if not self.parser.pong.wait(1.5):
-                if self.connected:
+            if not parser.pong.wait(1.5):
+                if self.connected and self.parser is parser:
                     self.warning = ("L'Arduino ne répond pas. Vérifiez le port choisi, et que le firmware est "
                                     "téléversé : la page Câblage permet de le faire en un clic.")
                 return
+        trace(f"carte : firmware {parser.stats.firmware[:20]!r}")
         self.sync_wiring(cfg, force=True)
         self.apply_blanking(cfg)
         self.send("RST")
         self.sync_lambda(cfg, force=True)
+        trace("réglages envoyés à la carte")
 
     def apply_blanking(self, cfg: Config) -> None:
         self.send(f"SET BB {int(cfg.blanking_bougie_us)}")
@@ -206,7 +262,7 @@ class Link:
         self.virtual.thermocouple = inst.engine_temp_sensor != "aucun"
         self.simulated = True
         self.connected = True
-        self._thread = threading.Thread(target=self._read_simulator, name="simulateur", daemon=True)
+        self._thread = threading.Thread(target=self._read_simulator, args=(self._stop,), name="simulateur", daemon=True)
         self._thread.start()
         self.apply_blanking(cfg)
         self.send("RST")
@@ -215,15 +271,14 @@ class Link:
     def disconnect(self) -> None:
         self._stop.set()
         thread = self._thread
+        # Le fil de lecture ferme lui-même le port : le fermer d'ici pendant qu'il lit
+        # libérerait une mémoire que Windows utilise encore, et le logiciel se fermerait d'un coup.
         if thread is not None and thread is not threading.current_thread():
-            thread.join(timeout=1.0)
+            thread.join(timeout=2.0)
+            if thread.is_alive():
+                trace("lecture du port toujours bloquée après 2 s")
         self._thread = None
-        if self._serial is not None:
-            try:
-                self._serial.close()
-            except serial.SerialException:
-                pass
-            self._serial = None
+        self._serial = None
         self.virtual = None
         self.connected = False
         self.simulated = False
@@ -236,22 +291,36 @@ class Link:
             elif (port := self._serial) is not None and self.connected:
                 try:
                     port.write((text + "\n").encode("ascii"))
-                except (serial.SerialException, OSError) as exc:
+                except Exception as exc:  # port retiré pendant l'envoi : pyserial lève parfois autre chose
                     # Traité comme une coupure : le tableau de bord se reconnecte tout seul
                     self.error = f"Liaison perdue : {exc}"
                     self.connected = False
 
-    def _read_serial(self) -> None:
-        port = self._serial
-        while not self._stop.is_set():
-            try:
-                data = port.read(port.in_waiting or 1)
-            except (serial.SerialException, OSError) as exc:
+    def _read_serial(self, port: serial.Serial, stop: threading.Event) -> None:
+        parser, first = self.parser, True
+        try:
+            while not stop.is_set():
+                data = port.read(min(port.in_waiting, 65536) or 1)
+                if data:
+                    if first:
+                        first = False
+                        trace("premières données reçues")
+                    self._parse_safely(parser.feed, data)
+        except Exception as exc:  # pyserial laisse aussi passer des TypeError quand le port disparaît
+            if not isinstance(exc, (serial.SerialException, OSError)):
+                logging.exception("Lecture du port série")
+            if not stop.is_set():
+                trace(f"liaison perdue : {exc}")
                 self.error = f"Liaison perdue : {exc}"
                 self.connected = False
-                return
-            if data:
-                self._parse_safely(self.parser.feed, data)
+        finally:
+            with self._write_lock:  # jamais pendant qu'un autre fil écrit
+                try:
+                    port.close()
+                except Exception:
+                    logging.exception("Fermeture du port série")
+                if self._serial is port:
+                    self._serial = None
 
     def _parse_safely(self, parse, data) -> None:
         """Quoi qu'il arrive sur la ligne, le thread de lecture doit survivre."""
@@ -260,9 +329,9 @@ class Link:
         except Exception:
             logging.exception("Erreur de décodage du flux série")
 
-    def _read_simulator(self) -> None:
+    def _read_simulator(self, stop: threading.Event) -> None:
         last = time.perf_counter()
-        while not self._stop.is_set():
+        while not stop.is_set():
             time.sleep(0.01)
             now = time.perf_counter()
             elapsed, last = min(now - last, 0.1), now

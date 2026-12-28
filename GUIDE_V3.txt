@@ -1,9 +1,10 @@
-﻿BANC DE PUISSANCE 3.1  |  SYLVAIN MOB
+﻿BANC DE PUISSANCE 3.1.1  |  SYLVAIN MOB
 
 1. Première ouverture
-Décompressez tout le fichier ZIP. Lancez Lancer_DEMO.bat pour découvrir
-les commandes sur des tirs fictifs. Lancer_BancPuissance.bat ouvre le vrai
-historique. Gardez une sauvegarde de Documents\BancPuissance\tirs avant
+Décompressez tout le fichier ZIP. Double-cliquez sur BancPuissance.exe et
+gardez le dossier _internal à côté : il est indispensable. Pour l’ouvrir
+du bureau : clic droit sur l’exe, puis créer un raccourci. Lancer_DEMO.bat
+ouvre la démonstration sur des tirs fictifs. Gardez une sauvegarde de Documents\BancPuissance\tirs avant
 de modifier votre bibliothèque.
 
 2. UNO R4 Minima
@@ -35,8 +36,9 @@ Un capteur en 12 V garde son alimentation : seuls S et − vont au bornier.
 3. Bouton de tir et remise à zéro
 Sur le tableau de bord ou le grand affichage, un appui lance le tir et le
 suivant le termine. Le bouton commande uniquement l’enregistrement.
-  • Bouton USB programmable ou pédale clavier : affectez F8 sans répétition.
-    La fenêtre du logiciel doit être active.
+  • Bouton USB ou pédale clavier : il doit envoyer Entrée, F8 ou Espace.
+    La fenêtre du logiciel doit être active. Dans la note du tir, Entrée
+    valide d’abord la note ; l’appui suivant commande le tir.
   • R4 Minima : poussoir normalement ouvert entre D4 et GND, sans tension
     externe. L’entrée utilise la résistance de rappel interne, avec 40 ms
     d’anti-rebond. Le câble USB de la R4 transporte la commande.
@@ -91,7 +93,8 @@ trompeuse. Vérifiez que les paramètres du banc sont identiques.
 
 6. En cas de fermeture brutale
 Le dossier %APPDATA%\BancPuissance contient erreurs.log et plantage.log :
-ils aident à trouver la cause.
+ils aident à trouver la cause. Les dernières lignes de plantage.log disent
+à quelle étape de la connexion à la carte le logiciel s’est arrêté.
 
 Compilation vérifiée pour UNO R4 Minima et R3. Essais logiciels sur données
 simulées. La carte, le bouton et le banc physiques restent à valider.

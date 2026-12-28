@@ -2,6 +2,7 @@
 import faulthandler
 import logging
 import os
+import platform
 import sys
 import threading
 import time
@@ -16,13 +17,21 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from banc import APP_NAME
+from banc import APP_NAME, APP_VERSION, link
 from banc.config import app_data_dir
 from banc.ui import theme
 from banc.ui.main_window import MainWindow
 
 
 _crash_file = None  # gardé ouvert tant que le logiciel tourne
+
+
+def write_trace(text: str) -> None:
+    """Étapes de la connexion, écrites aussitôt : la dernière ligne dit où un plantage a eu lieu."""
+    try:
+        _crash_file.write(f"{time.strftime('%H:%M:%S')} {text}\n")
+    except (OSError, ValueError):
+        pass
 
 
 def install_error_log() -> None:
@@ -34,8 +43,10 @@ def install_error_log() -> None:
     global _crash_file
     try:
         _crash_file = open(app_data_dir() / "plantage.log", "a", encoding="utf-8", buffering=1)
-        _crash_file.write(f"--- démarrage {time.strftime('%d/%m/%Y %H:%M:%S')}\n")
+        _crash_file.write(f"--- démarrage {time.strftime('%d/%m/%Y %H:%M:%S')}, version {APP_VERSION}, "
+                          f"{platform.platform()}\n")
         faulthandler.enable(_crash_file)
+        link.trace = write_trace
     except (OSError, RuntimeError):
         logging.exception("Journal des plantages indisponible")
     showing = [False]

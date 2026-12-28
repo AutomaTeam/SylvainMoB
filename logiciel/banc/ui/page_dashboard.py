@@ -8,8 +8,9 @@ import time
 
 import numpy as np
 import serial
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEventLoop, Qt
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QGridLayout,
@@ -67,6 +68,7 @@ class DashboardPage(QWidget):
         self.setObjectName("Page")
         self.ctx = ctx
         self.live = LiveValues()
+        self._opening = False  # port en cours d'ouverture
         self._history: deque[tuple[float, float, float, float]] = deque()
         self._last_counts = (0, 0)
         self._last_history_at = 0.0
@@ -239,7 +241,7 @@ class DashboardPage(QWidget):
         self.run_button = QPushButton("DÉMARRER LE TIR")
         self.run_button.setProperty("kind", "primary")
         self.run_button.setMinimumHeight(46)
-        self.run_button.setToolTip("Espace ou bouton USB F8 · poussoir R4 sur D4")
+        self.run_button.setToolTip("Espace, bouton USB (Entrée ou F8) ou poussoir R4 sur D4")
         self.run_button.clicked.connect(self.toggle_run)
         run_layout.addWidget(self.run_button)
         self.arm_button = QPushButton("Armer le départ automatique")
@@ -267,6 +269,7 @@ class DashboardPage(QWidget):
         self.big_button.clicked.connect(self.open_big_display)
         run_layout.addWidget(self.big_button)
         self.notes_edit = QLineEdit()
+        self.notes_edit.returnPressed.connect(self._note_done)
         self.notes_edit.setPlaceholderText("Notes du tir : gicleur, pot, réglage...")
         run_layout.addWidget(self.notes_edit)
         self.setup_label = QLabel("")
@@ -407,7 +410,7 @@ class DashboardPage(QWidget):
                                         "Actualiser. Le bouton Simulateur permet d'essayer le logiciel sans matériel.")
                 return
         try:
-            link.connect_serial(device, self.ctx.cfg)
+            self._open_port(device)
         except (serial.SerialException, OSError) as exc:
             QMessageBox.warning(self, "Connexion impossible",
                                 f"Impossible d'ouvrir {device}.\n\nLe moniteur série de l'IDE Arduino est peut-être "
@@ -416,6 +419,17 @@ class DashboardPage(QWidget):
         self.ctx.cfg.last_port = device
         self.ctx.save_config()
         self._after_link_change()
+
+    def _open_port(self, device: str) -> None:
+        """Ouvre le port en gardant la fenêtre vivante ; les clics attendent que ce soit fini."""
+        self._opening = True
+        self.connect_button.setText("Connexion…")
+        try:
+            self.ctx.link.connect_serial(device, self.ctx.cfg, lambda: QApplication.processEvents(
+                QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents))
+        finally:
+            self._opening = False
+            self.connect_button.setText("Connecter")
 
     def toggle_simulator(self) -> None:
         link = self.ctx.link
@@ -488,11 +502,19 @@ class DashboardPage(QWidget):
             self.ctx.beep("arme")
         self._update_run_controls()
 
-    def usb_run(self):
-        if (self.ctx.recorder.state == RunRecorder.RECORDING or
+    def can_usb_run(self) -> bool:
+        return (self.ctx.recorder.state == RunRecorder.RECORDING or
                 (self.isVisible() and not self.ctx.calibrating) or
-                (self.big is not None and self.big.isVisible())):
+                (self.big is not None and self.big.isVisible()))
+
+    def usb_run(self):
+        if self.can_usb_run():
             self.toggle_run()
+
+    def _note_done(self) -> None:
+        """Entrée valide la note et sort du champ, pour que le bouton USB commande de nouveau le tir."""
+        self.run_button.setFocus()
+        self.ctx.toast.emit("Note validée. Entrée commande de nouveau le tir.")
 
     def toggle_run(self) -> None:
         recorder = self.ctx.recorder
@@ -760,6 +782,8 @@ class DashboardPage(QWidget):
         return "Connexion : l'UNO redémarre..."
 
     def tick(self) -> None:
+        if self._opening:
+            return
         link = self.ctx.link
         count = link.stats.button_presses
         if count != self._button_count:
@@ -890,7 +914,7 @@ class DashboardPage(QWidget):
         if device not in {port.device for port in available_ports()}:
             return
         try:
-            self.ctx.link.connect_serial(device, self.ctx.cfg)
+            self._open_port(device)
         except (serial.SerialException, OSError):
             return
         self._reconnect = None
