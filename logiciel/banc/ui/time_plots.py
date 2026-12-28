@@ -16,6 +16,19 @@ SPECS = (("Vitesse (km/h)", theme.SPEED, "speed_kmh"), ("Régime (tr/min)", them
          ("Couple (N·m)", theme.TORQUE, "torque_engine"), ("Puissance (ch)", theme.POWER, "power_ch"))
 
 
+def corrected_bands(plot: Plot, result: RunResult, offset: float = 0.0) -> list[pg.LinearRegionItem]:
+    """Colore les moments où la vitesse du rouleau a été déduite du régime."""
+    bands = []
+    for found in result.corrected:
+        band = pg.LinearRegionItem((found.start - offset, found.end - offset), movable=False,
+                                   brush=theme.qcolor(theme.CORRECTED, 60), pen=pg.mkPen(theme.CORRECTED, width=1))
+        band.setZValue(-4)
+        pg.InfLineLabel(band.lines[0], "corrigé", position=0.06, anchors=[(0, 0.5), (0, 0.5)], color=theme.CORRECTED)
+        plot.getPlotItem().addItem(band, ignoreBounds=True)
+        bands.append(band)
+    return bands
+
+
 @dataclass
 class TimeSeries:
     result: RunResult
@@ -79,6 +92,8 @@ class TimePlots(QWidget):
                 curve = plot.curve(color, 1.8)
                 curve.setData(result.t - one.offset, values)
                 self._items.append((plot, curve))
+                if attribute != "rpm":  # le régime, lui, est mesuré
+                    self._items.extend((plot, band) for band in corrected_bands(plot, result, one.offset))
                 top = max(top, float(values.max()) if len(values) else 0.0)
                 if index < 2:
                     raw_t, raw = ((result.raw_speed_t, result.raw_speed) if index == 0

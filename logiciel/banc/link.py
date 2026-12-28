@@ -17,6 +17,7 @@ from .protocol import EventStore, StreamParser
 from .simulator import SimFaults, VirtualArduino, VirtualBench
 
 BAUD = 115200
+WRITE_TIMEOUT_S = 0.5  # sans limite, une carte bloquée figerait toute la fenêtre
 BOOT_TIMEOUT_S = 4.0  # l'UNO redémarre à l'ouverture du port (contrairement au Yún)
 ARDUINO_VIDS = {0x2341, 0x2A03, 0x1A86, 0x0403, 0x10C4}
 # Identifiants USB des cartes Arduino d'origine ; un clone à puce CH340 ou FTDI ne dit pas son modèle
@@ -96,7 +97,7 @@ class Link:
         """Ouvre le port. Lève serial.SerialException si l'ouverture échoue."""
         self.disconnect()
         self._reset_state()
-        self._serial = serial.serial_for_url(device, BAUD, timeout=0.05)
+        self._serial = serial.serial_for_url(device, BAUD, timeout=0.05, write_timeout=WRITE_TIMEOUT_S)
         self.simulated = False
         self.connected = True
         self._thread = threading.Thread(target=self._read_serial, name="lecture-serie", daemon=True)
@@ -232,11 +233,13 @@ class Link:
             self.parser.add_log(f"> {text}")
             if self.virtual is not None:
                 self.virtual.write_line(text)
-            elif self._serial is not None:
+            elif (port := self._serial) is not None and self.connected:
                 try:
-                    self._serial.write((text + "\n").encode("ascii"))
+                    port.write((text + "\n").encode("ascii"))
                 except (serial.SerialException, OSError) as exc:
-                    self.error = str(exc)
+                    # Traité comme une coupure : le tableau de bord se reconnecte tout seul
+                    self.error = f"Liaison perdue : {exc}"
+                    self.connected = False
 
     def _read_serial(self) -> None:
         port = self._serial

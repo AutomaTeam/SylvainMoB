@@ -15,6 +15,7 @@ from numpy.lib.stride_tricks import sliding_window_view
 from scipy.ndimage import median_filter, uniform_filter1d
 
 from .config import Config
+from .follow import CorrectedZone, correct_with_engine
 
 CH_W = 735.499
 STOP_GAP_S = 2.5  # au-delà, le rouleau est considéré à l'arrêt ou le signal coupé
@@ -72,6 +73,7 @@ class RunResult:
     repaired_t: np.ndarray = field(default_factory=lambda: np.zeros(0))
     pulse_times: np.ndarray = field(default_factory=lambda: np.zeros(0))
     link_lost: int = 0
+    corrected: list[CorrectedZone] = field(default_factory=list)  # vitesse déduite du régime
     has_raw: bool = True
     # Capteurs moteur facultatifs : richesse (temps en s depuis le début du tir, AFR) et température
     lambda_t: np.ndarray = field(default_factory=lambda: np.zeros(0))
@@ -508,6 +510,37 @@ def _group_times(times, gap: float = 0.5) -> list[tuple[float, int]]:
     return groups
 
 
+def _long_holes(measured: np.ndarray, repaired: np.ndarray) -> list[tuple[float, float]]:
+    """Coupures où la réparation a inventé au moins trois impulsions d'affilée."""
+    if len(measured) < 2:
+        return []
+    inside = np.searchsorted(repaired, measured[1:], side="left") - np.searchsorted(repaired, measured[:-1], side="right")
+    wide = np.flatnonzero((inside >= 3) & (np.diff(measured) > 0.25))
+    return [(float(measured[i]), float(measured[i + 1])) for i in wide]
+
+
+def _seconds(value: float) -> str:
+    return f"{value:.2f}".replace(".", ",")
+
+
+def _join_spans(spans: list[tuple[float, float]], corrected: list[CorrectedZone]) -> list[tuple[float, float]]:
+    """Blocs de mesures du rouleau, réunis quand la coupure qui les sépare a été corrigée."""
+    joined: list[tuple[float, float]] = []
+    for low, high in spans:
+        if joined and any(zone.start <= joined[-1][1] and zone.end >= low for zone in corrected):
+            joined[-1] = (joined[-1][0], high)
+        else:
+            joined.append((low, high))
+    return joined
+
+
+def corrected_share(result: RunResult) -> float:
+    """Part de la zone de tir (0 à 1) dont la vitesse vient du régime."""
+    low, high = result.zone
+    covered = sum(max(min(zone.end, high) - max(zone.start, low), 0.0) for zone in result.corrected)
+    return covered / max(high - low, 1e-6)
+
+
 def _finalize_zone(result: RunResult, cfg: Config, tr: np.ndarray) -> None:
     """Courbes, valeurs maximales et note de qualité pour la zone choisie."""
     curve = build_curve(result.rpm, result.speed_kmh, result.power_ch, result.torque_engine,
@@ -542,6 +575,10 @@ def _score_quality(result: RunResult, cfg: Config) -> None:
     elif result.pulses_in_zone < 30:
         score -= 15
         reasons.append(f"{result.pulses_in_zone} impulsions rouleau pendant le tir, c'est juste")
+    share = corrected_share(result)
+    if share > 0.0:
+        score -= 30 if share > 0.2 else 10
+        reasons.append(f"vitesse déduite du régime sur {max(share * 100.0, 1.0):.0f} % du tir")
     if result.residual_pct > 1.5:
         score -= 15
         reasons.append(f"vitesse rouleau irrégulière (écart de {result.residual_pct:.1f} %)")
@@ -584,12 +621,13 @@ def analyse_run(t_b_us, t_r_us, cfg: Config, zone=None, link_lost: int = 0, rese
     blocks, centers, rates = [], [], []
     repair = RollerRepair(tr, [], 0, [])
     residual_pct = 0.0
+    cuts: list[float] = []
+    spans: list[tuple[float, float]] = []
     for start, stop in _segments(tr, STOP_GAP_S):
         if stop <= start:
             continue
         if start:
-            anomalies.append(Anomaly("rouleau_coupure", "warn", float(tr[start]),
-                                     "Pause ou coupure du signal rouleau. Vérifiez la zone retenue."))
+            cuts.append(float(tr[start]))
         part = repair_roller_pulses(tr[start:stop])
         blocks.append(part.times)
         repair.inserted_at.extend(part.inserted_at)
@@ -598,19 +636,47 @@ def analyse_run(t_b_us, t_r_us, cfg: Config, zone=None, link_lost: int = 0, rese
         x, y = omega_from_pulses(part.times, cfg.pulses_per_rev)
         centers.append(x)
         rates.append(y)
-        mask = (grid >= part.times[0]) & (grid <= part.times[-1])
-        omega[mask], alpha[mask], residual = fit_omega(x, y, grid[mask], cfg.smoothing_s)
-        residual_pct = max(residual_pct, residual)
+        spans.append((float(part.times[0]), float(part.times[-1])))
     repair.times = np.concatenate(blocks) if blocks else tr
     tm = np.concatenate(centers) if centers else tr
     omega_raw = np.concatenate(rates) if rates else tr
+
+    # Le régime sert de témoin : là où le capteur du rouleau décroche, il donne la vitesse
+    rpm_result = process_rpm(tb, cfg)
+    engine_end = engine_stop(rpm_result, cfg.sparks_per_rev)
+    corrected: list[CorrectedZone] = []
+    fit_t, fit_omega_values = tm, omega_raw
+    if cfg.follow_engine and len(centers):
+        sparks = rpm_result.valid & (rpm_result.tm <= engine_end)
+        fit_t, fit_omega_values, corrected = correct_with_engine(
+            tm, omega_raw, rpm_result.tm[sparks], rpm_result.instant[sparks], cfg.transmission != "fixe",
+            _long_holes(tr, repair.times))
+    for low, high in _join_spans(spans, corrected):
+        inside = (fit_t >= low) & (fit_t <= high)
+        mask = (grid >= low) & (grid <= high)
+        omega[mask], alpha[mask], residual = fit_omega(fit_t[inside], fit_omega_values[inside], grid[mask],
+                                                       cfg.smoothing_s)
+        residual_pct = max(residual_pct, residual)
     radius = cfg.roller_radius_m
     speed = omega * radius * 3.6
 
-    for t_value in repair.inserted_at:
+    def explained(t_value: float) -> bool:
+        return any(zone.start <= t_value <= zone.end for zone in corrected)
+
+    for found in corrected:
+        measured = ("plus de signal du rouleau" if found.measured <= 0.0 else
+                    f"rouleau mesuré à {found.measured * radius * 3.6:.0f} km/h")
+        anomalies.append(Anomaly("rouleau_corrige", "warn", found.start,
+                                 f"Vitesse corrigée par le régime de {_seconds(found.start)} à {_seconds(found.end)} s : {measured}, "
+                                 f"environ {found.expected * radius * 3.6:.0f} km/h attendus."))
+    for t_value in cuts:
+        if not explained(t_value - 1e-3):
+            anomalies.append(Anomaly("rouleau_coupure", "warn", t_value,
+                                     "Pause ou coupure du signal rouleau. Vérifiez la zone retenue."))
+    for t_value in filter(lambda value: not explained(value), repair.inserted_at):
         anomalies.append(Anomaly("rouleau_manquant", "warn", t_value,
                                  "Impulsion rouleau manquée : période réparée, plus de pic de puissance."))
-    for t_value in repair.removed_at:
+    for t_value in filter(lambda value: not explained(value), repair.removed_at):
         anomalies.append(Anomaly("rouleau_parasite", "warn", t_value,
                                  "Impulsion rouleau parasite supprimée."))
     if not any(len(x) >= 3 for x in centers):
@@ -618,8 +684,7 @@ def analyse_run(t_b_us, t_r_us, cfg: Config, zone=None, link_lost: int = 0, rese
                                  "Pas assez d'impulsions rouleau : couple et puissance incalculables."))
 
     # Moteur
-    rpm_result = process_rpm(tb, cfg)
-    rpm = rpm_on_grid(rpm_result, grid, cfg.smoothing_s, engine_stop(rpm_result, cfg.sparks_per_rev))
+    rpm = rpm_on_grid(rpm_result, grid, cfg.smoothing_s, engine_end)
     for t_value, count in _group_times(rpm_result.misfire_times):
         text = "Raté d'allumage corrigé par interpolation." if count == 1 else \
             f"{count} ratés d'allumage corrigés par interpolation."
@@ -667,7 +732,7 @@ def analyse_run(t_b_us, t_r_us, cfg: Config, zone=None, link_lost: int = 0, rese
         raw_speed_t=tm, raw_speed=omega_raw * radius * 3.6,
         raw_rpm_t=rpm_result.tm, raw_rpm=rpm_result.instant,
         repaired_t=np.asarray(repair.inserted_at + repair.removed_at),
-        pulse_times=repair.times, link_lost=link_lost,
+        pulse_times=repair.times, link_lost=link_lost, corrected=corrected,
     )
     _finalize_zone(result, cfg, repair.times)
 
@@ -726,11 +791,35 @@ class LiveValues:
     torque_nm: float = 0.0
 
 
+def _engine_is_turning(sparks: np.ndarray, roller_stopped: bool) -> bool:
+    """Distingue un moteur qui tourne de parasites isolés ou du ronflement du secteur (µs)."""
+    if len(sparks) < 4:
+        return False
+    periods = np.diff(sparks).astype(float)
+    if not roller_stopped or len(periods) < 8:
+        return True  # rouleau lancé : dans le doute, on montre ce qui est mesuré
+    logs = np.log(np.maximum(periods, 1.0))
+    # Des parasites sont espacés au hasard ; même avec des étincelles doublées ou manquées,
+    # un moteur garde une bonne part de périodes voisines d'un coup ou de deux coups sur l'autre
+    if min(np.percentile(np.abs(logs[k:] - logs[:-k]), 40) for k in (1, 2)) > 0.3:
+        return False
+    typical = float(np.median(periods))
+    mains = any(abs(1e6 / typical / hz - 1.0) < 0.006 for hz in (50.0, 60.0, 100.0, 120.0))
+    return not (mains and len(periods) >= 20 and np.ptp(periods) < 0.01 * typical)
+
+
 def live_values(tb_us: np.ndarray, tr_us: np.ndarray, now_us: int, cfg: Config) -> LiveValues:
     """Valeurs instantanées pour les cadrans, à partir des dernières impulsions."""
     values = LiveValues()
-    if len(tb_us) >= 3 and now_us - tb_us[-1] < RPM_GAP_S * 1e6:
-        recent = tb_us[-12:]
+    # Seulement les étincelles qui se suivent : sans cela, un parasite de temps en temps après
+    # l'arrêt suffit à garder à l'écran le régime des dernières vraies étincelles.
+    slowest_us = 60e6 / (max(cfg.rpm_min, 1.0) * max(cfg.sparks_per_rev, 0.1))
+    pauses = np.flatnonzero(np.diff(tb_us) > 3.0 * slowest_us)
+    sparks = tb_us[pauses[-1] + 1:] if pauses.size else tb_us
+    roller_stopped = len(tr_us) < 2 or now_us - tr_us[-2] > STOP_GAP_S * 1e6
+    if (len(sparks) and now_us - sparks[-1] < RPM_GAP_S * 1e6
+            and _engine_is_turning(sparks[-40:], roller_stopped)):
+        recent = sparks[-12:]
         inst = 60e6 / (np.diff(recent) * max(cfg.sparks_per_rev, 0.1))
         inst = inst[(inst >= cfg.rpm_min) & (inst <= cfg.rpm_max)]
         if len(inst):
@@ -855,6 +944,7 @@ class RunRecorder:
         self.peak_speed = 0.0
         self.auto = False
         self._slowing_since_us: int | None = None
+        self._still_since_us: int | None = None
 
     def arm(self) -> None:
         self.state = self.ARMED
@@ -868,6 +958,7 @@ class RunRecorder:
         self.start_us = now_us - int(cfg.preroll_s * 1e6)
         self.peak_speed = 0.0
         self._slowing_since_us = None
+        self._still_since_us = None
 
     def update(self, live: LiveValues, now_us: int, cfg: Config) -> str | None:
         """Retourne "start" ou "stop" quand le tir automatique change d'état."""
@@ -890,6 +981,14 @@ class RunRecorder:
                         return "stop"
                 else:
                     self._slowing_since_us = None
+                # Rouleau freiné ou presque arrêté : plus rien ne « ralentit », le tir est pourtant fini
+                if live.speed_kmh < 0.5 * cfg.auto_start_kmh:
+                    if self._still_since_us is None:
+                        self._still_since_us = now_us
+                    elif now_us - self._still_since_us >= min(cfg.auto_stop_coast_s, 1.0) * 1e6:
+                        return "stop"
+                else:
+                    self._still_since_us = None
         return None
 
     def finish(self) -> None:

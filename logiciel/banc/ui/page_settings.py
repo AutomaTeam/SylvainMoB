@@ -261,9 +261,13 @@ class SettingsPage(QWidget):
         layout.addLayout(form)
         self.losses = QCheckBox("Ajouter les pertes estimées en roue libre")
         layout.addWidget(self.losses)
+        self.follow = QCheckBox("Corriger la vitesse du rouleau par le régime quand le capteur décroche")
+        self.follow.setToolTip("Quand le rouleau suivait le régime et que sa vitesse saute sans raison, elle est déduite\n"
+                               "du régime. Les zones corrigées sont colorées en violet dans Analyse et Comparaison.")
+        layout.addWidget(self.follow)
         self.air_sensor = QCheckBox("Prendre la température et la pression du capteur d'air, s'il est branché")
         layout.addWidget(self.air_sensor)
-        layout.addWidget(_note("Désactivées, les résultats suivent exactement les formules du cahier des charges. "
+        layout.addWidget(_note("L'air et les pertes désactivés, les résultats suivent exactement les formules du cahier des charges. "
                                "Pour les pertes, laissez le rouleau ralentir plusieurs secondes après le tir, gaz coupés."))
         return frame
 
@@ -393,6 +397,7 @@ class SettingsPage(QWidget):
         self.confirmed.setChecked(cfg.roller_confirmed)
         self.atmos.setChecked(cfg.atmos_enabled)
         self.losses.setChecked(cfg.losses_enabled)
+        self.follow.setChecked(cfg.follow_engine)
         self.also_xlsx.setChecked(cfg.also_xlsx)
         self.sounds_check.setChecked(cfg.sounds_enabled)
         self.air_sensor.setChecked(cfg.atmos_from_sensor)
@@ -421,6 +426,7 @@ class SettingsPage(QWidget):
         cfg.roller_confirmed = self.confirmed.isChecked()
         cfg.atmos_enabled = self.atmos.isChecked()
         cfg.losses_enabled = self.losses.isChecked()
+        cfg.follow_engine = self.follow.isChecked()
         cfg.also_xlsx = self.also_xlsx.isChecked()
         cfg.sounds_enabled = self.sounds_check.isChecked()
         cfg.atmos_from_sensor = self.air_sensor.isChecked()

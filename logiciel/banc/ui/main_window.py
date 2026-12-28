@@ -109,6 +109,7 @@ class MainWindow(QMainWindow):
         # une boîte de dialogue, ni de priver les autres pages de la barre d'espace.
         self.space_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Space), self)
         self.space_shortcut.setAutoRepeat(False)
+        QShortcut(QKeySequence("F9"), self).activated.connect(self.dashboard.reset_live)
         self.usb_shortcut = QShortcut(QKeySequence("F8"), self)
         self.usb_shortcut.setAutoRepeat(False)
         self.usb_shortcut.activated.connect(self.dashboard.usb_run)

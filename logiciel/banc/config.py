@@ -53,6 +53,7 @@ class Config:
     rpm_min: float = 600.0
     rpm_max: float = 15000.0
     misfire_drop_rpm: float = 300.0
+    follow_engine: bool = True  # vitesse du rouleau corrigée par le régime quand le capteur décroche (banc.follow)
     n_eval: int = 400
     smoothing_s: float = 0.5
     rpm_bin: float = 100.0

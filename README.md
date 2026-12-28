@@ -250,7 +250,7 @@ La liaison à 115 200 bauds laisse de la marge : environ 960 lignes par seconde,
 ## Ce que fait le logiciel
 
 - **Tableau de bord** : cadrans en direct, historique des 30 dernières secondes, tir manuel ou automatique, bips,
-  grand affichage.
+  grand affichage. À l'arrêt, le régime revient à zéro tout seul malgré les parasites ; **Réinitialiser** (F9) remet tout à zéro.
 - **Analyse** : les 2 graphiques et les 4 graphiques du PDF, zone de tir déplaçable à la souris, lissage réglable,
   anomalies datées, note de qualité de la mesure. Menu déroulant pour ouvrir un tir enregistré, favoris (★) en tête.
 - **Comparaison** : superpose plusieurs tirs, en puissance et couple ou sur les 4 graphiques en fonction du temps, avec
@@ -284,13 +284,22 @@ La plage de 600 à 15 000 tr/min et la détection des ratés à −300 tr/min so
 Les corrections DIN 70020 et de pertes en roue libre sont des options, désactivées par défaut.
 
 En cas d'erreur inattendue, le logiciel continue de fonctionner et écrit les détails dans
-`%APPDATA%\BancPuissance\erreurs.log`. Un tir en cours est conservé même si la fenêtre est fermée ou le câble débranché.
+`%APPDATA%\BancPuissance\erreurs.log`. Si le logiciel se ferme brutalement, `plantage.log`, dans le même dossier, dit où. Un tir en cours est conservé même si la fenêtre est fermée ou le câble débranché.
 
 ## Les pics de 36 ch et 100 N·m de la page 8
 
 Une impulsion rouleau perdue allonge une période : la vitesse semble s'effondrer puis remonter d'un coup, et la dérivée
 produit un pic énorme. Un rouleau de cette inertie ne peut physiquement pas faire cela : le logiciel reconstitue
 donc les impulsions manquées et retire les parasites, en le signalant dans les anomalies.
+
+Quand plusieurs impulsions de suite manquent, les voisines ne suffisent plus : le logiciel se sert alors du régime.
+Embrayage collé, le rapport entre régime et vitesse du rouleau est constant (ou change doucement avec un variateur).
+Si la vitesse saute, que le régime reste régulier et que le même rapport revient ensuite, la vitesse est recalculée
+d'après le régime. La zone corrigée apparaît en **violet** dans Analyse, Comparaison et le rapport PDF, avec ses instants
+dans les anomalies, et la note de qualité baisse. Les points bruts montrent toujours la mesure d'origine.
+Ne sont pas corrigés : un patinage, un freinage, un défaut du signal bougie, une coupure de plus de 5 s ou qui dure
+jusqu'à la fin du tir. Option dans Réglages > Corrections.
+
 La vraie solution reste de trouver la cause au banc. Le diagnostic indique si la perte vient du capteur (trous dans les
 périodes), du tampon ou de la liaison USB (compteurs), ou d'un redémarrage de l'UNO.
 

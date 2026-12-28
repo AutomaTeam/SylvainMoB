@@ -1,4 +1,5 @@
 """Point d'entrée du logiciel Banc de Puissance."""
+import faulthandler
 import logging
 import os
 import sys
@@ -8,6 +9,9 @@ import traceback
 from pathlib import Path
 
 os.environ.setdefault("PYQTGRAPH_QT_LIB", "PySide6")
+# numpy et scipy réservent sinon de la mémoire pour chaque cœur du processeur (plus de 1,5 Go sur 24 cœurs),
+# sans rien accélérer ici. À régler avant leur import.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QMessageBox
@@ -18,11 +22,22 @@ from banc.ui import theme
 from banc.ui.main_window import MainWindow
 
 
+_crash_file = None  # gardé ouvert tant que le logiciel tourne
+
+
 def install_error_log() -> None:
     """Sans console, une erreur serait invisible : elle part dans un journal, et l'utilisateur est prévenu."""
     log_path = app_data_dir() / "erreurs.log"
     logging.basicConfig(filename=log_path, level=logging.WARNING, encoding="utf-8",
                         format="%(asctime)s %(levelname)s %(threadName)s : %(message)s")
+    # Un plantage brutal (hors Python) ne laisse aucune trace dans erreurs.log : celle-ci dit où il a eu lieu
+    global _crash_file
+    try:
+        _crash_file = open(app_data_dir() / "plantage.log", "a", encoding="utf-8", buffering=1)
+        _crash_file.write(f"--- démarrage {time.strftime('%d/%m/%Y %H:%M:%S')}\n")
+        faulthandler.enable(_crash_file)
+    except (OSError, RuntimeError):
+        logging.exception("Journal des plantages indisponible")
     showing = [False]
 
     def show_message() -> None:

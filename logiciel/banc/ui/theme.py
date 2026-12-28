@@ -24,6 +24,7 @@ RPM = "#EF5A52"
 SPEED = "#4FA3E3"
 TORQUE = "#F0883E"
 POWER = "#43C17A"
+CORRECTED = "#B48CF2"  # vitesse déduite du régime
 
 OK = "#43C17A"
 WARN = "#E8C468"

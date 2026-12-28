@@ -46,6 +46,12 @@ def _style(ax, grid=True) -> None:
     _comma_axes(ax)
 
 
+def _mark_corrected(ax, result: RunResult) -> None:
+    for i, found in enumerate(result.corrected):
+        ax.axvspan(found.start, found.end, color="#8E5BD6", alpha=0.22,
+                   label="Vitesse déduite du régime" if i == 0 else None)
+
+
 def _x_label(result: RunResult) -> str:
     return "Vitesse (km/h)" if result.curve_is_speed else "Régime moteur (tr/min)"
 
@@ -58,6 +64,7 @@ def figure_two_graphs(result: RunResult, title: str, width=8.27, height=7.0):
     top.set_title("Régime et vitesse en fonction du temps", fontsize=9.5, fontweight="bold")
     top.plot(result.t, result.rpm, color=RPM_COLOR, linewidth=1.5, label="Régime moteur (tr/min)")
     top.axvspan(result.zone[0], result.zone[1], color=ZONE_COLOR, alpha=0.18, label="Zone de tir")
+    _mark_corrected(top, result)
     top.set_xlabel("Temps (s)", fontsize=8.5)
     top.set_ylabel("Régime moteur (tr/min)", color=RPM_COLOR, fontsize=8.5)
     _style(top)
@@ -113,6 +120,8 @@ def figure_four_graphs(result: RunResult, title: str, width=8.27, height=7.0):
         ax.plot(result.t, values, color=color, linewidth=1.3)
         ax.set_ylabel(label, fontsize=8, color=color)
         ax.axvspan(result.zone[0], result.zone[1], color=ZONE_COLOR, alpha=0.15)
+        if values is not result.rpm:
+            _mark_corrected(ax, result)
         for anomaly in result.anomalies:
             if anomaly.severity != "info" and anomaly.t > 0:
                 ax.axvline(anomaly.t, color="#C0392B", linewidth=0.7, alpha=0.6)

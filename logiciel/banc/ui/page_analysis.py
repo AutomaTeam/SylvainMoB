@@ -25,7 +25,7 @@ from ..tuning import ADVICE_LEVELS, TRANSMISSIONS, Advice, analyse_tuning, richn
 from . import theme
 from .context import AppContext
 from .setup_dialog import SetupDialog
-from .time_plots import TimePlots, TimeSeries
+from .time_plots import TimePlots, TimeSeries, corrected_bands
 from .widgets import Banner, Plot, PlotCard, StatCard, card, chip, fr_number, page_header
 
 SEVERITY = {"error": ("Erreur", theme.ERROR), "warn": ("Attention", theme.WARN), "info": ("Info", theme.MUTED)}
@@ -52,6 +52,7 @@ class AnalysisPage(QWidget):
         self.setObjectName("Page")
         self.ctx = ctx
         self._anomaly_lines: list[tuple[pg.PlotWidget, pg.InfiniteLine]] = []
+        self._corrected_bands: list[pg.LinearRegionItem] = []
         self._loading = False
         self._table_filled = False
         self._advice_filled = False
@@ -489,6 +490,14 @@ class AnalysisPage(QWidget):
         self.time_plot.getPlotItem().getViewBox().setYRange(0, max(float(r.rpm.max()) * 1.08, 1000), padding=0)
         self.time_plot.fit_y2_from_zero(max(float(r.speed_kmh.max()), 1.0))
 
+        for band in self._corrected_bands:
+            self.time_plot.getPlotItem().removeItem(band)
+        self._corrected_bands = corrected_bands(self.time_plot, r)
+        legend = _span(theme.CORRECTED, "Zone violette : vitesse déduite du régime") if r.corrected else ""
+        self.time_card.readout.setText(legend)
+        self.four_readout.setText("Les lignes rouges signalent les anomalies détectées."
+                                  + (f" &nbsp; {legend}" if legend else ""))
+
         self.four.set_runs([TimeSeries(r)])
         self.four.set_zone(r.zone)
 
@@ -556,6 +565,10 @@ class AnalysisPage(QWidget):
                          f"{r.removed} parasite(s) supprimée(s), {r.pulses_in_zone} dans la zone de tir.")
             lines.append(f"<b>Allumage :</b> {r.pulses_b} étincelles, {r.misfires} raté(s) corrigé(s).")
             lines.append(f"<b>Écart à la courbe lissée :</b> {fr_number(r.residual_pct, 2)} %.")
+            if r.corrected:
+                total = sum(zone.end - zone.start for zone in r.corrected)
+                lines.append(f"<b>Vitesse corrigée par le régime :</b> {len(r.corrected)} zone(s), "
+                             f"{fr_number(total, 2)} s en tout, en violet sur les graphiques.")
             if r.loss_torque:
                 lines.append(f"<b>Pertes estimées en roue libre :</b> {fr_number(r.loss_torque[0], 2)} N·m + "
                              f"{fr_number(r.loss_torque[1], 4)} N·m par rad/s au rouleau.")

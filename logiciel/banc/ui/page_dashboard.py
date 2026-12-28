@@ -235,6 +235,7 @@ class DashboardPage(QWidget):
         run_layout.addLayout(state_row)
         run_layout.addWidget(self.timer_label)
         self._button_count = 0
+        self._ignore_before_us = 0  # impulsions antérieures à une remise à zéro
         self.run_button = QPushButton("DÉMARRER LE TIR")
         self.run_button.setProperty("kind", "primary")
         self.run_button.setMinimumHeight(46)
@@ -245,6 +246,13 @@ class DashboardPage(QWidget):
         self.arm_button.setToolTip("Le tir démarre seul quand le rouleau accélère et s'arrête quand il ralentit.")
         self.arm_button.clicked.connect(self.toggle_arm)
         run_layout.addWidget(self.arm_button)
+        self.reset_button = QPushButton("Réinitialiser")
+        self.reset_button.setProperty("kind", "ghost")
+        self.reset_button.setEnabled(False)
+        self.reset_button.setToolTip("Remet les cadrans, le chronomètre et l'armement à zéro, sans se déconnecter (F9).\n"
+                                     "Un tir en cours est arrêté et gardé dans l'historique s'il contient des mesures.")
+        self.reset_button.clicked.connect(self.reset_live)
+        run_layout.addWidget(self.reset_button)
         # Feu vert avant le tir : ce qui rendrait le tir douteux ou incomparable
         self.ready_label = QLabel("")
         self.ready_label.setWordWrap(True)
@@ -430,6 +438,7 @@ class DashboardPage(QWidget):
         link = self.ctx.link
         self._button_count = link.stats.button_presses
         self.ctx.recorder.cancel()
+        self._ignore_before_us = 0
         self._history.clear()
         self._last_counts = (0, 0)
         for gauge in self.gauges:
@@ -493,6 +502,29 @@ class DashboardPage(QWidget):
         elif link.connected:
             self._begin_recording(self._now_us())
         self._update_run_controls()
+
+    def reset_live(self) -> None:
+        """Tout à zéro en un clic, liaison conservée. Aucune mesure déjà faite n'est perdue."""
+        link, recorder = self.ctx.link, self.ctx.recorder
+        if not link.connected or self.ctx.calibrating:
+            return
+        now_us = self._now_us()
+        if recorder.state == RunRecorder.RECORDING:
+            _, t_r = link.store.window(recorder.start_us, now_us)
+            if len(t_r) >= 10:
+                self.finish_run(navigate=False)
+        recorder.cancel()
+        self._ignore_before_us = now_us
+        self.live = LiveValues()
+        self._history.clear()
+        for curve in (self.history_rpm, self.history_speed, self.history_power):
+            curve.clear()
+        for gauge in self.gauges:
+            gauge.reset_peak()
+            gauge.set_value(0.0)
+        self.timer_label.setText("00:00,0")
+        self._update_run_controls()
+        self.refresh_readiness(force=True)
 
     def toggle_arm(self) -> None:
         recorder = self.ctx.recorder
@@ -608,6 +640,7 @@ class DashboardPage(QWidget):
         self.run_button.style().unpolish(self.run_button)
         self.run_button.style().polish(self.run_button)
         self.arm_button.setEnabled(link.connected and not recording)
+        self.reset_button.setEnabled(link.connected)
         self.arm_button.setText("Annuler l'armement" if state == RunRecorder.ARMED else "Armer le départ automatique")
         if not link.connected:
             set_chip(self.state_chip, "Non connecté", theme.FAINT)
@@ -774,6 +807,8 @@ class DashboardPage(QWidget):
 
         t_b, t_r = link.store.tail(80)
         now_us = self._now_us()
+        if self._ignore_before_us:
+            t_b, t_r = t_b[t_b > self._ignore_before_us], t_r[t_r > self._ignore_before_us]
         self.live = live_values(t_b, t_r, now_us, self.ctx.cfg)
         self.gauge_rpm.set_value(self.live.rpm)
         self.gauge_speed.set_value(self.live.speed_kmh)

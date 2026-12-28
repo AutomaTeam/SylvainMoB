@@ -389,6 +389,8 @@ class ComparePage(QWidget):
     def _analysed(self, run: SavedRun):
         key = f"{run.path}|{run.path.stat().st_mtime}|{self._smoothing}"
         if key not in self._cache:
+            if len(self._cache) >= 60:  # chaque lissage essayé ajoute une entrée par tir
+                self._cache.clear()
             self._cache[key] = run.analyse(self._run_config(run))
         return self._cache[key]
 

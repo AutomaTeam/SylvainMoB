@@ -105,7 +105,7 @@ def summary_text(cfg: Config, stats: LinkStats | None, connected: bool, simulate
               "terminal.txt : les derniers échanges avec l'Arduino",
               ("flux.json : les deux dernières minutes d'impulsions brutes (et de sonde lambda), rejouables "
                "(BancPuissance.exe --paquet)"),
-              "erreurs.log : le journal d'erreurs du logiciel (s'il existe)",
+              "erreurs.log et plantage.log : les journaux d'erreurs du logiciel (s'ils existent)",
               f"tirs/ : les {RUNS_KEPT} derniers tirs, impulsions brutes comprises"]
     return "\n".join(lines) + "\n"
 
@@ -144,12 +144,12 @@ def build_bundle(dest: Path, cfg: Config, *, stats: LinkStats | None = None, con
         archive.writestr("terminal.txt", "\n".join(terminal or []) + "\n")
         if stream:
             archive.writestr("flux.json", json.dumps(stream))
-        try:
-            if log_path.exists():
-                data = log_path.read_bytes()[-LOG_TAIL_BYTES:]
-                archive.writestr("erreurs.log", data)
-        except OSError:
-            pass
+        for name, path in (("erreurs.log", log_path), ("plantage.log", log_path.with_name("plantage.log"))):
+            try:
+                if path.exists():
+                    archive.writestr(name, path.read_bytes()[-LOG_TAIL_BYTES:])
+            except OSError:
+                pass
         for path in (runs or [])[:RUNS_KEPT]:
             try:
                 archive.write(path, f"tirs/{path.name}")

@@ -63,6 +63,11 @@ vaut zéro hors du bloc mesuré. Ce zéro indique une absence de mesure.
 Une interruption de plus de 2,5 s sépare deux blocs. Le logiciel ne calcule
 aucun tour à cheval sur la coupure.
 
+Zone violette : le capteur du rouleau a décroché alors que le rouleau
+suivait le régime. La vitesse y est déduite du régime. Un patinage ou un
+freinage n'est pas corrigé. Vérifiez l'aimant, le capteur et ses fils :
+la correction aide à lire le tir, elle ne remplace pas une vraie mesure.
+
 Déplacez les bords de la zone dorée puis utilisez Zoom sur la zone.
 Ces boutons servent aussi sous les 4 graphiques, et dans Comparaison >
 4 graphiques, où la découpe s’applique à tous les tirs cochés.
