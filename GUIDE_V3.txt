@@ -1,4 +1,4 @@
-﻿BANC DE PUISSANCE 3.0  |  SYLVAIN MOB
+﻿BANC DE PUISSANCE 3.1  |  SYLVAIN MOB
 
 1. Première ouverture
 Décompressez tout le fichier ZIP. Lancez Lancer_DEMO.bat pour découvrir
@@ -7,9 +7,12 @@ historique. Gardez une sauvegarde de Documents\BancPuissance\tirs avant
 de modifier votre bibliothèque.
 
 2. UNO R4 Minima
-Ouvrez firmware\BancPuissance_UNO\BancPuissance_UNO.ino dans Arduino IDE.
+Ouvrez BancPuissance_UNO.ino dans Arduino IDE (dossier BancPuissance_UNO du
+ZIP Arduino, ou firmware\BancPuissance_UNO dans celui de Windows).
 Installez Arduino UNO R4 Boards via le gestionnaire de cartes, sélectionnez
-Arduino UNO R4 Minima et son port USB, puis téléversez. Fermez le moniteur
+Arduino UNO R4 Minima et son port USB, puis cliquez sur la flèche simple
+(Upload). Le bouton avec un insecte lance le débogage et affiche une erreur
+gdb-server. « Not connected » signifie que le port n’est pas choisi. Fermez le moniteur
 série avant de cliquer sur Connecter dans le tableau de bord.
 Le bouton de téléversement intégré et le fichier .hex concernent la R3.
 Le firmware passe en version 2.4 : retéléversez-le, même si la R4 marchait
@@ -29,7 +32,7 @@ dans Carte utilisée. Avec un capteur Hall moteur, faites toujours ce choix à l
 main : un aimant arrêté devant lui peut tromper la détection.
 Un capteur en 12 V garde son alimentation : seuls S et − vont au bornier.
 
-3. Bouton de tir
+3. Bouton de tir et remise à zéro
 Sur le tableau de bord ou le grand affichage, un appui lance le tir et le
 suivant le termine. Le bouton commande uniquement l’enregistrement.
   • Bouton USB programmable ou pédale clavier : affectez F8 sans répétition.
@@ -37,12 +40,14 @@ suivant le termine. Le bouton commande uniquement l’enregistrement.
   • R4 Minima : poussoir normalement ouvert entre D4 et GND, sans tension
     externe. L’entrée utilise la résistance de rappel interne, avec 40 ms
     d’anti-rebond. Le câble USB de la R4 transporte la commande.
+Réinitialiser (F9) remet les cadrans, le chronomètre et l’armement à zéro
+sans se déconnecter.
 Après l’arrêt, revenez au tableau de bord avec Alt + Début pour le tir suivant.
 
 4. Vérifier la vitesse avant de comparer
 En câblage classique, D2 reçoit la bougie et D3 le rouleau. Avec la carte
-ardyno, c’est l’inverse. Le logiciel affiche les bonnes broches. Utilisez le conditionnement prévu pour
-les capteurs du banc. Lancez la vérification guidée dans Dépannage.
+ardyno, c’est l’inverse. Le logiciel affiche les bonnes broches. Utilisez
+le conditionnement prévu pour les capteurs du banc. Lancez la vérification guidée dans Dépannage.
 Contrôlez le diamètre du rouleau et le nombre d’impulsions par tour.
 Cinq tours à la main doivent donner cinq fois ce nombre au rouleau.
 La vitesse en km/h vaut π × diamètre en mètres × tours par seconde × 3,6.
@@ -83,6 +88,10 @@ plusieurs lignes avec Ctrl dans Historique. La molette zoome, le double-clic
 rétablit la vue et le survol montre puissance et couple au même régime.
 Les courbes en km/h et en tr/min sont séparées pour éviter une comparaison
 trompeuse. Vérifiez que les paramètres du banc sont identiques.
+
+6. En cas de fermeture brutale
+Le dossier %APPDATA%\BancPuissance contient erreurs.log et plantage.log :
+ils aident à trouver la cause.
 
 Compilation vérifiée pour UNO R4 Minima et R3. Essais logiciels sur données
 simulées. La carte, le bouton et le banc physiques restent à valider.

@@ -5,7 +5,7 @@ le firmware horodate les impulsions, le PC calcule et affiche tout.
 
 ## Démarrer
 
-**Version 3.0** · [Guide de mise en service R4 et de nettoyage des tirs](GUIDE_V3.txt).
+**Version 3.1** · [Guide de mise en service R4 et de nettoyage des tirs](GUIDE_V3.txt).
 
 Sur **UNO R4 Minima**, ouvrir le croquis `firmware/BancPuissance_UNO/BancPuissance_UNO.ino`
 dans Arduino IDE et choisir la carte UNO R4 Minima. Le téléversement intégré est réservé à la R3.
@@ -313,6 +313,13 @@ Le dossier `historique/` contient les deux programmes utilisés avant le logicie
 `Comparer_tirs_V10.py`, gardés pour mémoire. Leur fichier `LISEZMOI.md` détaille ce qu'ils ont apporté (le rouleau de
 125 mm, le format de leurs CSV, que le logiciel relit) et ce que leur analyse a montré. En particulier, **l'inertie de
 4,0 kg·m² de V11 est à vérifier** : pour un rouleau d'acier plein de 125 mm, elle demanderait plus de 20 m de long.
+
+## Vérifications de la version 3.1
+
+376 tests Python, quatre parcours d'interface et l'autotest du programme Windows réussis. La correction de la vitesse par
+le régime est essayée sur des tirs simulés (rapport fixe et variateur, 1, 2 et 4 aimants) avec coupures, impulsions
+perdues et parasites ; patinage, freinage et défaut de bougie simulés ne sont pas corrigés. Environ 1 500 actions au
+hasard dans l'interface, capteurs simulés en défaut, sans erreur. Aucun essai sur la vraie carte ou sur le vrai banc.
 
 ## Vérifications de la version 3.0
 
