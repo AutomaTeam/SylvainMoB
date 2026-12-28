@@ -231,10 +231,11 @@ class DashboardPage(QWidget):
         state_row.addStretch(1)
         run_layout.addLayout(state_row)
         run_layout.addWidget(self.timer_label)
+        self._button_count = 0
         self.run_button = QPushButton("DÉMARRER LE TIR")
         self.run_button.setProperty("kind", "primary")
         self.run_button.setMinimumHeight(46)
-        self.run_button.setToolTip("Barre d'espace")
+        self.run_button.setToolTip("Espace ou bouton USB F8 · poussoir R4 sur D4")
         self.run_button.clicked.connect(self.toggle_run)
         run_layout.addWidget(self.run_button)
         self.arm_button = QPushButton("Armer le départ automatique")
@@ -417,6 +418,7 @@ class DashboardPage(QWidget):
 
     def _after_link_change(self) -> None:
         link = self.ctx.link
+        self._button_count = link.stats.button_presses
         self.ctx.recorder.cancel()
         self._history.clear()
         self._last_counts = (0, 0)
@@ -466,6 +468,12 @@ class DashboardPage(QWidget):
             self.ctx.recorder.arm()
             self.ctx.beep("arme")
         self._update_run_controls()
+
+    def usb_run(self):
+        if (self.ctx.recorder.state == RunRecorder.RECORDING or
+                (self.isVisible() and not self.ctx.calibrating) or
+                (self.big is not None and self.big.isVisible())):
+            self.toggle_run()
 
     def toggle_run(self) -> None:
         recorder = self.ctx.recorder
@@ -710,6 +718,11 @@ class DashboardPage(QWidget):
 
     def tick(self) -> None:
         link = self.ctx.link
+        count = link.stats.button_presses
+        if count != self._button_count:
+            self._button_count = count
+            if link.connected:
+                self.usb_run()
         subtitle = self._subtitle_text()
         if self.subtitle.text() != subtitle:
             self.subtitle.setText(subtitle)

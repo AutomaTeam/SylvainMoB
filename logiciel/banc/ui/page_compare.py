@@ -89,6 +89,12 @@ class ComparePage(QWidget):
         plots.addWidget(PlotCard("Couple moteur", self.torque_plot), 1)
         right.addLayout(plots, 3)
 
+        self.details = QLabel("Survolez une courbe pour lire les valeurs · molette pour zoomer · double-clic pour réinitialiser")
+        self.details.setWordWrap(True)
+        right.addWidget(self.details)
+        for plot in (self.power_plot, self.torque_plot):
+            plot.hovered.connect(self._details_at)
+            plot.left.connect(self._clear_details)
         self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels(["Tir", "Puissance max", "Écart", "Au régime", "Couple max", "Écart", "Vitesse max"])
         self.table.verticalHeader().hide()
@@ -208,6 +214,27 @@ class ComparePage(QWidget):
             self._cache[key] = run.analyse()
         return self._cache[key]
 
+    def _clear_details(self):
+        for plot in (self.power_plot, self.torque_plot):
+            plot.cursor.hide()
+        if getattr(self, "_incompatible", False):
+            return
+        self.details.setText("Survolez les courbes · molette pour zoomer · double-clic pour réinitialiser")
+
+    def _details_at(self, x):
+        if not self._rows:
+            return
+        for plot in (self.power_plot, self.torque_plot):
+            plot.show_cursor(x)
+        values = []
+        for run, r, color in self._rows:
+            if len(r.curve_x) and r.curve_x[0] <= x <= r.curve_x[-1]:
+                power = np.interp(x, r.curve_x, r.curve_power)
+                torque = np.interp(x, r.curve_x, r.curve_torque)
+                values.append(f'<span style="color:{color}">{html.escape(run.name.removeprefix("tir_dyno_"))}'
+                              f' · {fr_number(power, 2)} ch · {fr_number(torque, 2)} N·m</span>')
+        self.details.setText(f"{fr_number(x, 1)} {self._unit} &nbsp; " + " &nbsp; ".join(values))
+
     def _redraw(self) -> None:
         for plot, curve in self._curves:
             plot.getPlotItem().removeItem(curve)
@@ -227,11 +254,23 @@ class ComparePage(QWidget):
                     logging.exception("Tir %s impossible à recalculer", run.name)
                     continue
             color = theme.RUN_COLORS[index % len(theme.RUN_COLORS)]
+            rows.append((run, result, color))
+
+        self._incompatible = len({r.curve_is_speed for _, r, _ in rows}) > 1
+        self._clear_details()
+        self._rows = rows
+        self._unit = "km/h" if rows and rows[0][1].curve_is_speed else "tr/min"
+        for plot in (self.power_plot, self.torque_plot):
+            plot.setLabel("bottom", "Vitesse (km/h)" if self._unit == "km/h" else "Régime moteur (tr/min)")
+        if self._incompatible:
+            self._rows = []
+            rows = []
+            self.details.setText("Axes incompatibles. Sélectionnez uniquement des tirs en km/h ou uniquement des tirs en tr/min.")
+        for run, result, color in rows:
             for plot, values in ((self.power_plot, result.curve_power), (self.torque_plot, result.curve_torque)):
                 curve = plot.curve(color, 2.2)
                 curve.setData(result.curve_x, values)
                 self._curves.append((plot, curve))
-            rows.append((run, result, color))
 
         for plot in (self.power_plot, self.torque_plot):
             plot.fit()

@@ -5,7 +5,7 @@ import logging
 import os
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton, QTableWidget,
+from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..config import Config, library_dir
@@ -33,7 +33,7 @@ class LibraryPage(QWidget):
         root.setSpacing(10)
         header, _, self.subtitle = page_header("Historique", "")
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Rechercher : notes, gicleur, galets...")
+        self.search.setPlaceholderText("Rechercher : nom, qualité, notes…")
         self.search.setMinimumWidth(180)
         self.search.setClearButtonEnabled(True)
         self.source = QComboBox()
@@ -90,9 +90,11 @@ class LibraryPage(QWidget):
         self.notes_button.setToolTip("Corriger la fiche réglage d'un tir, par exemple si elle a été oubliée "
                                      "avant le tir.")
         self.notes_button.clicked.connect(self.edit_sheet)
+        self.rename_button = QPushButton("Renommer")
+        self.rename_button.clicked.connect(self.rename_selected)
         self.delete_button = QPushButton("Supprimer")
         self.delete_button.clicked.connect(self.delete_selected)
-        for button in (self.open_button, self.compare_button, self.notes_button):
+        for button in (self.open_button, self.rename_button, self.compare_button, self.notes_button):
             actions.addWidget(button)
         actions.addStretch(1)
         actions.addWidget(self.delete_button)
@@ -122,7 +124,7 @@ class LibraryPage(QWidget):
         source = self.source.currentData()
         shown = [(r, sheet) for r, sheet in self._index
                  if (source is None or r.simulated == source)
-                 and (not query or query in " ".join((r.name, r.date, sheet, r.notes)).casefold())]
+                 and (not query or query in " ".join((r.name, r.date, sheet, r.notes, r.summary.get("quality", ""))).casefold())]
         self.subtitle.setText(f"{len(shown)} / {len(self.runs)} tirs")
         # Une ligne filtrée peut changer de tir. Ne jamais reporter la sélection.
         self.table.clearSelection()
@@ -164,7 +166,9 @@ class LibraryPage(QWidget):
         else:
             hint = "Double-cliquez pour analyser un tir. Pour en comparer plusieurs, maintenez Ctrl et cliquez sur les lignes."
         self.hint.setText(hint)
-        self.open_button.setEnabled(count == 1)
+        self.rename_button.setEnabled(count == 1)
+        self.open_button.setEnabled(count >= 1)
+        self.open_button.setText("Superposer" if count > 1 else "Ouvrir")
         self.notes_button.setEnabled(count == 1)
         self.compare_button.setEnabled(count >= 1)
         self.delete_button.setEnabled(count >= 1)
@@ -172,6 +176,9 @@ class LibraryPage(QWidget):
     def open_selected(self) -> None:
         paths = self._selected_paths()
         if not paths:
+            return
+        if len(paths) > 1:
+            self.compare_selected()
             return
         try:
             self.ctx.open_run(load_run(paths[0]))
@@ -184,6 +191,30 @@ class LibraryPage(QWidget):
     def compare_selected(self) -> None:
         self.compare_callback(self._selected_paths())
         self.ctx.navigate.emit("compare")
+
+    def rename_selected(self) -> None:
+        paths = self._selected_paths()
+        if len(paths) != 1:
+            return
+        try:
+            run = load_run(paths[0])
+            name, ok = QInputDialog.getText(self, "Renommer le tir", "Nom dans l’historique", text=run.name)
+            if not ok:
+                return
+            name = name.strip()
+            if not name or len(name) > 64 or any(c in name for c in '<>:"/\\|?*'):
+                raise ValueError("Saisissez 1 à 64 caractères compatibles avec un nom de fichier.")
+            if any(r.path != run.path and r.name.casefold() == name.casefold() for r in self.runs):
+                raise ValueError("Ce nom est déjà utilisé.")
+            run.name = name
+            save_to_library(run, None, Config.from_dict(run.config), run.path.parent)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Renommage impossible", str(exc))
+            return
+        if self.ctx.run and self.ctx.run.path == run.path:
+            self.ctx.run.name = self.ctx.source_name = name
+            self.ctx.run_opened.emit()
+        self.ctx.library_changed.emit()
 
     def edit_sheet(self) -> None:
         paths = self._selected_paths()
@@ -215,12 +246,18 @@ class LibraryPage(QWidget):
             return
         count = len(paths)
         answer = QMessageBox.question(self, "Supprimer", f"Supprimer définitivement {count} tir{'s' if count > 1 else ''} "
-                                      "de l'historique ?\n\nLes CSV déjà enregistrés sur le Bureau ne sont pas touchés.")
+                                      "de l'historique ?\n\nLes CSV déjà enregistrés sur le Bureau ne sont pas touchés.",
+                                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                      QMessageBox.StandardButton.No)
         if answer != QMessageBox.StandardButton.Yes:
             return
         for path in paths:
             try:
                 os.remove(path)
+                if self.ctx.run and str(self.ctx.run.path) == path:
+                    self.ctx.run = self.ctx.result = None
+                    self.ctx.source_name = ""
+                    self.ctx.run_opened.emit()
             except OSError as exc:
                 QMessageBox.warning(self, "Suppression impossible", str(exc))
         self.ctx.library_changed.emit()

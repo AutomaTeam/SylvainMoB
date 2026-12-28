@@ -5,7 +5,15 @@ le firmware horodate les impulsions, le PC calcule et affiche tout.
 
 ## Démarrer
 
-**Version 2.9** · Le **Guide rapide** (F1) permet de rejoindre directement une étape.
+**Version 3.0** · [Guide de mise en service R4 et de nettoyage des tirs](GUIDE_V3.txt).
+
+Sur **UNO R4 Minima**, ouvrir le croquis `firmware/BancPuissance_UNO/BancPuissance_UNO.ino`
+dans Arduino IDE et choisir la carte UNO R4 Minima. Le téléversement intégré est réservé à la R3.
+Le bouton USB programmable envoie **F8**. La R4 accepte aussi un poussoir entre D4 et GND.
+Dans Analyse, délimitez la montée en vitesse puis choisissez **Garder la zone en copie**.
+Les tirs affichés peuvent être renommés et recherchés par qualité dans l’historique.
+
+Le **Guide rapide** (F1) permet de rejoindre directement une étape.
 **Alt + Début** revient au tableau de bord. **F11** bascule le plein écran.
 
 Dans **Historique**, choisissez les tirs réels ou simulés, puis cherchez une date, une note
@@ -37,7 +45,7 @@ haut la prochaine étape, avec un bouton qui y mène. La page **Dépannage** don
 0. **Plan de montage.** Page **Câblage**, décrire le montage tel qu'il est réellement câblé (capteurs, résistances,
    alimentations, masses, nombre d'aimants). Le schéma se redessine et les erreurs apparaissent en rouge, numérotées
    sur le schéma. Le corriger avant d'aller plus loin : tout l'assistant s'y réfère.
-1. **Firmware.** Brancher l'UNO en USB. Page **Câblage**, **Téléverser le firmware**. Si cela échoue, le code
+1. **Firmware.** Brancher l'UNO en USB. Pour la R3, page **Câblage**, **Téléverser · UNO R3**. Pour la R4, utilisez Arduino IDE comme indiqué plus haut. Si cela échoue, le code
    source est dans `firmware/BancPuissance_UNO/`, à ouvrir dans l'[IDE Arduino](https://www.arduino.cc/en/software).
 2. **Connexion.** **Tableau de bord**, choisir le port, **Connecter**.
 3. **Vérification guidée.** Page **Dépannage**, **Commencer la vérification**. Sept étapes, environ cinq minutes :
@@ -275,7 +283,14 @@ Le dossier `historique/` contient les deux programmes utilisés avant le logicie
 125 mm, le format de leurs CSV, que le logiciel relit) et ce que leur analyse a montré. En particulier, **l'inertie de
 4,0 kg·m² de V11 est à vérifier** : pour un rouleau d'acier plein de 125 mm, elle demanderait plus de 20 m de long.
 
-## État des vérifications
+## Vérifications de la version 3.0
+
+Compilation Arduino CLI sur UNO R4 Minima et UNO R3. Les 300 tests Python, le parcours
+de simulation, le parcours ciblé `tests/ui_tirs_v3.py` et l’autotest du programme Windows
+ont réussi. La vitesse est vérifiée sur des fréquences connues avec un, deux et quatre aimants,
+y compris aux bords du signal. Aucun essai physique sur la R4 ou sur le banc.
+
+## Vérifications historiques de la version 2.8
 
 | Vérifié | Comment |
 |---|---|

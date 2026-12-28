@@ -70,6 +70,7 @@ class MainWindow(QMainWindow):
         self.dashboard = DashboardPage(self.ctx)
         self.analysis = AnalysisPage(self.ctx)
         self.compare = ComparePage(self.ctx)
+        self.analysis.overlay.clicked.connect(self.overlay_current)
         self.journal = JournalPage(self.ctx, self.compare.select_runs)
         self.library = LibraryPage(self.ctx, self.compare.select_runs)
         self.diagnostics = DiagnosticsPage(self.ctx)
@@ -106,6 +107,10 @@ class MainWindow(QMainWindow):
         # Limité à cette fenêtre et au tableau de bord : pas question de lancer un tir depuis
         # une boîte de dialogue, ni de priver les autres pages de la barre d'espace.
         self.space_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Space), self)
+        self.space_shortcut.setAutoRepeat(False)
+        self.usb_shortcut = QShortcut(QKeySequence("F8"), self)
+        self.usb_shortcut.setAutoRepeat(False)
+        self.usb_shortcut.activated.connect(self.dashboard.usb_run)
         self.space_shortcut.activated.connect(self.dashboard.toggle_run)
         self.go_to("dashboard")
         full = QShortcut(QKeySequence(Qt.Key.Key_F11), self)
@@ -281,6 +286,12 @@ class MainWindow(QMainWindow):
             self.status_label.setStyleSheet(style)
         self.nav_buttons["troubleshoot"].setToolTip(
             "Dépannage : " + alerts[0].issue.title if alerts else "Dépannage")
+
+    def overlay_current(self) -> None:
+        run = self.ctx.run
+        if run and run.path:
+            self.compare.select_runs([str(run.path)])
+            self.go_to("compare")
 
     def closeEvent(self, event) -> None:
         # Fermer la fenêtre en plein tir ne doit pas le faire perdre

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import csv
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -48,6 +48,24 @@ class SavedRun:
     @property
     def temp_start(self) -> float | None:
         return self.engine_temp[0] if self.engine_temp else None
+
+
+def crop_run(run: SavedRun, start: float, end: float) -> SavedRun:
+    """Conserve une plage continue, sans raccorder deux vitesses disjointes."""
+    origin = run_origin_us(run.t_b_us, run.t_r_us)
+    if origin is None or end <= start:
+        raise ValueError("Sélectionnez une plage sur le graphique temporel.")
+    lo, hi = origin + round(start * 1e6), origin + round(end * 1e6)
+    roller = [t for t in run.t_r_us if lo <= t <= hi]
+    if len(set(roller)) < Config.from_dict(run.config).pulses_per_rev + 3:
+        raise ValueError("Zone trop courte pour calculer la vitesse et la puissance.")
+    samples = [(t, v) for t, v in zip(run.lambda_us, run.lambda_raw) if lo <= t <= hi]
+    return replace(run, path=None, name=run_stem(), zone=None, summary={},
+                   notes=f"Extrait de {run.name} ({start:.3f}–{end:.3f} s) · {run.notes}",
+                   t_r_us=roller, t_b_us=[t for t in run.t_b_us if lo <= t <= hi],
+                   resets_us=[t for t in run.resets_us if lo <= t <= hi],
+                   lambda_us=[t for t, _ in samples], lambda_raw=[v for _, v in samples],
+                   engine_temp=[])
 
 
 def attach_engine_data(result: RunResult, run: SavedRun, cfg: Config) -> None:

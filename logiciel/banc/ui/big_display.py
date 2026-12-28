@@ -64,13 +64,16 @@ class BigDisplay(QWidget):
         self.ready.setTextFormat(Qt.TextFormat.RichText)
         self.ready.setWordWrap(True)
         root.addWidget(self.ready)
-        hint = QLabel("Échap : fermer · Espace : démarrer ou arrêter le tir · F11 : plein écran")
+        hint = QLabel("Échap : fermer · Espace ou F8 : démarrer ou arrêter le tir · F11 : plein écran")
         hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         hint.setStyleSheet(f"color: {theme.FAINT};")
         root.addWidget(hint)
 
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self).activated.connect(self.close)
-        QShortcut(QKeySequence(Qt.Key.Key_Space), self).activated.connect(self.toggle_run.emit)
+        for key in (Qt.Key.Key_Space, Qt.Key.Key_F8):
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.setAutoRepeat(False)
+            shortcut.activated.connect(self.toggle_run.emit)
         QShortcut(QKeySequence(Qt.Key.Key_F11), self).activated.connect(
             lambda: self.showNormal() if self.isFullScreen() else self.showFullScreen())
         self.resize(1200, 700)

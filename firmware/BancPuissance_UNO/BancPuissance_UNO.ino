@@ -34,6 +34,29 @@
  *   SET LA 1 / SET LA 0  envoi de la sonde lambda (A0 en l'air ne donne que du bruit : arret par defaut)
  */
 
+#if defined(ARDUINO_ARCH_RENESAS_UNO) || defined(ARDUINO_ARCH_RENESAS)
+#define BANC_R4
+#include <Wire.h>
+const uint8_t PIN_BUTTON = 4;
+volatile bool rollerEvent[256];
+
+static void pollButton() {
+  static int previous = HIGH, stable = HIGH;
+  static uint32_t changed = 0;
+  static bool armed = false;
+  int level = digitalRead(PIN_BUTTON);
+  uint32_t now = millis();
+  if (level != previous) {
+    previous = level;
+    changed = now;
+  }
+  if (now - changed < 40) return;
+  if (level == HIGH) armed = true;
+  if (level != stable && level == LOW && armed && Serial) Serial.println("#BUTTON");
+  stable = level;
+}
+#endif
+
 #define FIRMWARE_VERSION "2.3"
 
 const uint32_t SERIAL_BAUD = 115200;
@@ -42,7 +65,7 @@ const uint8_t PIN_BOUGIE = 2;   // INT0 sur UNO
 const uint8_t PIN_ROULEAU = 3;  // INT1 sur UNO
 const uint8_t PIN_TEST_BOUGIE = 5;
 const uint8_t PIN_TEST_ROULEAU = 6;
-const uint8_t PIN_LED = 13;
+const uint8_t PIN_ACTIVITY_LED = 13;
 const uint8_t PIN_TEMP_CS = 8;
 const uint8_t PIN_TEMP_SCK = 9;
 const uint8_t PIN_TEMP_SO = 10;
@@ -106,13 +129,19 @@ uint32_t nextTestRouleauUs = 0;
 char commandBuffer[32];
 uint8_t commandLength = 0;
 
-static inline void pushEvent(uint32_t packedEvent) {
+static inline void pushEvent(uint32_t packedEvent, bool roller) {
   uint8_t head = bufferHead;
   uint8_t next = head + 1;
   if (next == bufferTail) {
     lostEvents++;
     return;
   }
+#ifdef BANC_R4
+  // Sur R4 chaque bit du temps compte, stocker le canal a part.
+  rollerEvent[head] = roller;
+#else
+  if (roller) packedEvent |= EVENT_ROULEAU_BIT;
+#endif
   eventBuffer[head] = packedEvent;
   bufferHead = next;
 
@@ -129,7 +158,7 @@ void isrBougie() {
     return;
   }
   lastBougieUs = now;
-  pushEvent(now);
+  pushEvent(now, false);
 }
 
 void isrRouleau() {
@@ -145,7 +174,7 @@ void isrRouleau() {
     return;
   }
   lastRouleauUs = now;
-  pushEvent(now | EVENT_ROULEAU_BIT);
+  pushEvent(now, true);
 }
 
 static void sendReady() {
@@ -221,6 +250,23 @@ static uint32_t testPeriodFromTenthHz(long hzX10) {
 }
 
 // ---- Capteur d'air facultatif -------------------------------------------
+#ifdef BANC_R4
+static bool airRead(uint8_t reg, uint8_t *buffer, uint8_t count) {
+  Wire.beginTransmission(airAddress);
+  Wire.write(reg);
+  if (Wire.endTransmission(false) != 0) return false;
+  if (Wire.requestFrom(airAddress, count) != count) return false;
+  for (uint8_t i = 0; i < count; ++i) buffer[i] = Wire.read();
+  return true;
+}
+
+static bool airWrite(uint8_t reg, uint8_t value) {
+  Wire.beginTransmission(airAddress);
+  Wire.write(reg);
+  Wire.write(value);
+  return Wire.endTransmission() == 0;
+}
+#else
 // I2C pilote directement, sans la bibliotheque Wire : elle consommerait plus de
 // 200 octets de RAM. Chaque attente est bornee : un bus en panne ne fige jamais le banc.
 
@@ -283,6 +329,7 @@ static bool airWrite(uint8_t reg, uint8_t value) {
   twiStop();
   return ok;
 }
+#endif
 
 static void printHex(const uint8_t *buffer, uint8_t count) {
   for (uint8_t i = 0; i < count; i++) {
@@ -311,10 +358,14 @@ static void sendAirReading() {
 }
 
 static void airSetup() {
+#ifdef BANC_R4
+  Wire.begin();
+#else
   pinMode(SDA, INPUT_PULLUP);
   pinMode(SCL, INPUT_PULLUP);
   TWSR = 0;
   TWBR = 72;  // 100 kHz a 16 MHz
+#endif
   const uint8_t addresses[] = {0x76, 0x77};
   for (uint8_t i = 0; i < sizeof(addresses); i++) {
     airAddress = addresses[i];
@@ -328,7 +379,9 @@ static void airSetup() {
     }
   }
   airAddress = 0;
+#ifndef BANC_R4
   TWCR = 0;
+#endif
   Serial.println(F("#AIR,absent"));
 }
 
@@ -476,12 +529,18 @@ static inline void pulseIfDue(uint8_t pin, uint32_t period, uint32_t &next) {
 void setup() {
   pinMode(PIN_BOUGIE, INPUT_PULLUP);
   pinMode(PIN_ROULEAU, INPUT_PULLUP);
-  pinMode(PIN_LED, OUTPUT);
+  pinMode(PIN_ACTIVITY_LED, OUTPUT);
 
+#ifdef BANC_R4
+  analogReadResolution(10);
+  pinMode(PIN_BUTTON, INPUT_PULLUP);
+#endif
   Serial.begin(SERIAL_BAUD);
+#ifndef BANC_R4
   sendReady();
   sendConfig();
   airSetup();
+#endif
   tempSetup();
 
   attachInterrupt(digitalPinToInterrupt(PIN_BOUGIE), isrBougie, FALLING);
@@ -489,17 +548,36 @@ void setup() {
 }
 
 void loop() {
+#ifdef BANC_R4
+  static bool online = false;
+  pollButton();
+  if (!Serial) {
+    online = false;
+    bufferTail = bufferHead;
+    return;
+  }
+  if (!online) {
+    online = true;
+    sendReady();
+    sendConfig();
+    airSetup();
+  }
+#endif
   // L'envoi d'une ligne peut bloquer si le tampon serie est plein, mais les
   // ISR continuent d'horodater : le tampon circulaire absorbe l'attente.
   if (bufferTail != bufferHead) {
     uint8_t tail = bufferTail;
     uint32_t packedEvent = eventBuffer[tail];
-    bufferTail = tail + 1;
-
+#ifdef BANC_R4
+    bool isRouleau = rollerEvent[tail];
+#else
     bool isRouleau = (packedEvent & EVENT_ROULEAU_BIT) != 0;
+    packedEvent &= ~EVENT_ROULEAU_BIT;
+#endif
+    bufferTail = tail + 1;
     Serial.print(isRouleau ? 'R' : 'B');
     Serial.print(',');
-    Serial.println(packedEvent & ~EVENT_ROULEAU_BIT);
+    Serial.println(packedEvent);
 
     if (isRouleau) {
       sentRouleau++;
@@ -515,7 +593,7 @@ void loop() {
     sendStatus();
   }
 
-  digitalWrite(PIN_LED, (uint32_t)(nowMs - lastEventMs) < LED_FLASH_MS ? HIGH : LOW);
+  digitalWrite(PIN_ACTIVITY_LED, (uint32_t)(nowMs - lastEventMs) < LED_FLASH_MS ? HIGH : LOW);
 
   pulseIfDue(PIN_TEST_BOUGIE, testPeriodBougieUs, nextTestBougieUs);
   pulseIfDue(PIN_TEST_ROULEAU, testPeriodRouleauUs, nextTestRouleauUs);

@@ -27,6 +27,7 @@ _STATUS_RE = re.compile(r"^S,(\d{1,10}),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+)$")
 @dataclass
 class LinkStats:
     lines: int = 0
+    button_presses: int = 0
     corrupted: int = 0
     received_b: int = 0
     received_r: int = 0
@@ -294,7 +295,9 @@ class StreamParser:
         stats = self.stats
         parts = line[1:].split(",")
         tag = parts[0]
-        if tag == "READY":
+        if line == "#BUTTON":
+            stats.button_presses += 1
+        elif tag == "READY":
             if self._last_raw is not None:
                 self._note_reset()
             stats.firmware = parts[2] if len(parts) > 2 else "?"

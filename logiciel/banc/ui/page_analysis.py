@@ -16,7 +16,7 @@ from ..engine_sensors import LEAN_DANGER_AFR, RICH_AFR, afr_text, richness
 from ..processing import change_zone
 from ..setup_sheet import setup_summary
 from ..report import export_images, export_pdf
-from ..storage import (CSV_HEADER, bench_changed, current_bench, export_xlsx, save_to_library, table_rows,
+from ..storage import (CSV_HEADER, crop_run, bench_changed, current_bench, export_xlsx, save_to_library, table_rows,
                        write_csv)
 from ..health import run_issues
 from ..installation import Installation, causes_for
@@ -157,6 +157,8 @@ class AnalysisPage(QWidget):
         self._save_timer.setInterval(600)
         self._save_timer.timeout.connect(self._save_run)
 
+        ctx.run_opened.connect(self._smooth_timer.stop)
+        ctx.run_opened.connect(self._save_timer.stop)
         ctx.run_opened.connect(self.show_current)
         ctx.config_changed.connect(self._update_recompute_banner)
 
@@ -201,6 +203,18 @@ class AnalysisPage(QWidget):
         self.curve_plot.hovered.connect(self._hover_curve)
         self.curve_card = PlotCard("Couple et puissance en fonction du régime moteur", self.curve_plot)
         layout.addWidget(self.curve_card, 1)
+        tools = QHBoxLayout()
+        tools.addWidget(QLabel("Molette pour zoomer · double-clic pour réinitialiser"))
+        tools.addStretch()
+        self.zoom = QPushButton("Zoom sur la zone")
+        self.zoom.clicked.connect(lambda: self.time_plot.setXRange(*self.zone_region.getRegion(), padding=0.02))
+        self.crop = QPushButton("Garder la zone en copie")
+        self.crop.setToolTip("Déplacez les deux bords de la zone dorée puis conservez les impulsions sélectionnées.")
+        self.crop.clicked.connect(self.crop_selected)
+        self.overlay = QPushButton("Superposer…")
+        for button in (self.zoom, self.crop, self.overlay):
+            tools.addWidget(button)
+        layout.addLayout(tools)
         return page
 
     def _build_four_graphs(self) -> QWidget:
@@ -422,6 +436,9 @@ class AnalysisPage(QWidget):
         self.smooth_slider.setValue(int(round(cfg.smoothing_s * 10)))
         self.smooth_value.setText(f"{fr_number(cfg.smoothing_s, 2)} s")
         self.smooth_slider.setEnabled(result.has_raw)
+        self.crop.setEnabled(bool(run and run.path and result.has_raw))
+        self.zoom.setEnabled(result.has_raw)
+        self.overlay.setEnabled(bool(run and run.path))
         self.raw_check.setEnabled(result.has_raw)
         self._loading = False
 
@@ -621,6 +638,24 @@ class AnalysisPage(QWidget):
     def _toggle_raw(self, shown: bool) -> None:
         self.raw_rpm_points.setVisible(shown)
         self.raw_speed_points.setVisible(shown)
+
+    def crop_selected(self) -> None:
+        run = self.ctx.run
+        if not run or not run.path:
+            return
+        try:
+            self._save_timer.stop()
+            self._smooth_timer.stop()
+            copy = crop_run(run, *self.zone_region.getRegion())
+            cfg = Config.from_dict(run.config)
+            result = copy.analyse(cfg)
+            save_to_library(copy, result, cfg, run.path.parent)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Découpe impossible", str(exc))
+            return
+        self.ctx.library_changed.emit()
+        self.ctx.open_run(copy, result)
+        self.ctx.toast.emit("Extrait enregistré · tir original conservé")
 
     def _zone_moved(self) -> None:
         if self.ctx.result is None or self._loading:

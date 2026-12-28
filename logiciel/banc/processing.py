@@ -166,6 +166,16 @@ def repair_roller_pulses(t: np.ndarray) -> RollerRepair:
         d = np.diff(times)
         if len(d) < 5:
             break
+        # Une impulsion isolée collée au bord ne doit pas déplacer la vraie
+        # première/dernière mesure ni créer une dérivée artificielle.
+        if d[0] < 0.3 * min(d[1:4]):
+            removed_at.append(float(times[0]))
+            times = times[1:]
+            continue
+        if d[-1] < 0.3 * min(d[-4:-1]):
+            removed_at.append(float(times[-1]))
+            times = times[:-1]
+            continue
         last = len(d) - 1
         ratios = _period_ratios(d)
 
@@ -404,6 +414,8 @@ def estimate_losses(t, omega, alpha, zone, inertia) -> tuple[float, float] | Non
     if after.sum() < 20:
         return None
     w = omega[after]
+    if np.ptp(w) < 1e-6:
+        return None  # à vitesse constante, aucune décélération à ajuster
     loss = -inertia * alpha[after]
     b, a = np.polyfit(w, loss, 1)
     if b < 0.0:
@@ -524,9 +536,32 @@ def analyse_run(t_b_us, t_r_us, cfg: Config, zone=None, link_lost: int = 0, rese
     anomalies: list[Anomaly] = []
 
     # Rouleau
-    repair = repair_roller_pulses(tr) if len(tr) >= 2 else RollerRepair(tr, [], 0, [])
-    tm, omega_raw = omega_from_pulses(repair.times, cfg.pulses_per_rev)
-    omega, alpha, residual_pct = fit_omega(tm, omega_raw, grid, cfg.smoothing_s)
+    # Un tour et sa dérivée doivent appartenir au même bloc de mesures.
+    # Aux bords, ne prolonger la vitesse que jusqu’aux impulsions observées.
+    omega, alpha = np.zeros_like(grid), np.zeros_like(grid)
+    blocks, centers, rates = [], [], []
+    repair = RollerRepair(tr, [], 0, [])
+    residual_pct = 0.0
+    for start, stop in _segments(tr, STOP_GAP_S):
+        if stop <= start:
+            continue
+        if start:
+            anomalies.append(Anomaly("rouleau_coupure", "warn", float(tr[start]),
+                                     "Pause ou coupure du signal rouleau. Vérifiez la zone retenue."))
+        part = repair_roller_pulses(tr[start:stop])
+        blocks.append(part.times)
+        repair.inserted_at.extend(part.inserted_at)
+        repair.inserted_count += part.inserted_count
+        repair.removed_at.extend(part.removed_at)
+        x, y = omega_from_pulses(part.times, cfg.pulses_per_rev)
+        centers.append(x)
+        rates.append(y)
+        mask = (grid >= part.times[0]) & (grid <= part.times[-1])
+        omega[mask], alpha[mask], residual = fit_omega(x, y, grid[mask], cfg.smoothing_s)
+        residual_pct = max(residual_pct, residual)
+    repair.times = np.concatenate(blocks) if blocks else tr
+    tm = np.concatenate(centers) if centers else tr
+    omega_raw = np.concatenate(rates) if rates else tr
     radius = cfg.roller_radius_m
     speed = omega * radius * 3.6
 
@@ -536,7 +571,7 @@ def analyse_run(t_b_us, t_r_us, cfg: Config, zone=None, link_lost: int = 0, rese
     for t_value in repair.removed_at:
         anomalies.append(Anomaly("rouleau_parasite", "warn", t_value,
                                  "Impulsion rouleau parasite supprimée."))
-    if len(tr) < 3:
+    if not any(len(x) >= 3 for x in centers):
         anomalies.append(Anomaly("rouleau_absent", "error", 0.0,
                                  "Pas assez d'impulsions rouleau : couple et puissance incalculables."))
 
@@ -662,13 +697,17 @@ def live_values(tb_us: np.ndarray, tr_us: np.ndarray, now_us: int, cfg: Config) 
     n = max(cfg.pulses_per_rev, 1)
     if len(tr_us) > n and now_us - tr_us[-1] < STOP_GAP_S * 1e6:
         # Même réparation que pour l'analyse : pas de saut d'aiguille sur une impulsion perdue
-        recent = repair_roller_pulses((tr_us[-48:] - tr_us[-1]) / 1e6).times
+        tail = tr_us[-max(48, n + 1):]
+        gaps = np.flatnonzero(np.diff(tail) > STOP_GAP_S * 1e6)
+        if gaps.size:
+            tail = tail[gaps[-1] + 1:]
+        recent = repair_roller_pulses((tail - tr_us[-1]) / 1e6).times
         if len(recent) <= n:
             return values
         tm, omega = omega_from_pulses(recent, n)
         current = float(np.median(omega[-3:]))
         # Plus aucune impulsion depuis longtemps : le rouleau tourne forcément moins vite
-        waited = (now_us - tr_us[-1]) / 1e6
+        waited = (now_us - tr_us[-1]) / 1e6 - recent[-1]
         if waited * n > 2.0 * np.pi / max(current, 1e-6):
             current = min(current, 2.0 * np.pi / (waited * n))
         values.omega = current

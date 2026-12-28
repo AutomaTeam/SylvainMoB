@@ -1,0 +1,66 @@
+﻿BANC DE PUISSANCE 3.0  |  SYLVAIN MOB
+
+1. Première ouverture
+Décompressez tout le fichier ZIP. Lancez Lancer_DEMO.bat pour découvrir
+les commandes sur des tirs fictifs. Lancer_BancPuissance.bat ouvre le vrai
+historique. Gardez une sauvegarde de Documents\BancPuissance\tirs avant
+de modifier votre bibliothèque.
+
+2. UNO R4 Minima
+Ouvrez firmware\BancPuissance_UNO\BancPuissance_UNO.ino dans Arduino IDE.
+Installez Arduino UNO R4 Boards via le gestionnaire de cartes, sélectionnez
+Arduino UNO R4 Minima et son port USB, puis téléversez. Fermez le moniteur
+série avant de cliquer sur Connecter dans le tableau de bord.
+Le bouton de téléversement intégré et le fichier .hex concernent la R3.
+Le protocole reste en version 2.3. Pour la R4, utilisez le croquis de ce ZIP.
+Guide officiel https://docs.arduino.cc/tutorials/uno-r4-minima/cheat-sheet/
+
+3. Bouton de tir
+Sur le tableau de bord ou le grand affichage, un appui lance le tir et le
+suivant le termine. Le bouton commande uniquement l’enregistrement.
+  • Bouton USB programmable ou pédale clavier : affectez F8 sans répétition.
+    La fenêtre du logiciel doit être active.
+  • R4 Minima : poussoir normalement ouvert entre D4 et GND, sans tension
+    externe. L’entrée utilise la résistance de rappel interne, avec 40 ms
+    d’anti-rebond. Le câble USB de la R4 transporte la commande.
+Après l’arrêt, revenez au tableau de bord avec Alt + Début pour le tir suivant.
+
+4. Vérifier la vitesse avant de comparer
+D2 reçoit la bougie, D3 le rouleau. Utilisez le conditionnement prévu pour
+les capteurs du banc. Lancez la vérification guidée dans Dépannage.
+Contrôlez le diamètre du rouleau et le nombre d’impulsions par tour.
+Cinq tours à la main doivent donner cinq fois ce nombre sur D3.
+La vitesse en km/h vaut π × diamètre en mètres × tours par seconde × 3,6.
+Exemple de contrôle sur signal connu : 200 mm à 600 tr/min donnent
+22,62 km/h avec 10 impulsions/s pour un aimant ou 20 pour deux aimants.
+Le diamètre de cet exemple ne remplace pas celui du banc.
+Comparez avec une mesure indépendante avant de valider les valeurs réelles.
+
+5. Obtenir un tir exploitable
+Dans Historique, cherchez un nom, une date, un réglage, une note ou une
+qualité (Bonne, Moyenne, Faible). Renommer change le nom affiché sans
+déplacer les fichiers. Supprimer efface les tirs sélectionnés après
+confirmation et conserve les fichiers CSV et Excel déjà exportés.
+
+Dans Analyse > 2 graphiques, activez Points bruts. Vérifiez le début et la
+fin de la montée en vitesse et consultez les anomalies. La vitesse calculée
+vaut zéro hors du bloc mesuré. Ce zéro indique une absence de mesure.
+Une interruption de plus de 2,5 s sépare deux blocs. Le logiciel ne calcule
+aucun tour à cheval sur la coupure.
+
+Déplacez les bords de la zone dorée puis utilisez Zoom sur la zone.
+Garder la zone en copie recalcule un extrait continu depuis les impulsions.
+Les impulsions originales restent disponibles. La zone d’analyse peut
+être mémorisée sur le tir d’origine. Les températures relevées aux deux
+extrémités du tir initial ne sont pas attribuées à l’extrait. La perte de
+liaison éventuelle est conservée par précaution. Les CSV et Excel seuls
+ne contiennent pas les impulsions nécessaires à cette découpe.
+
+Cliquez sur Superposer puis cochez les autres tirs, ou sélectionnez
+plusieurs lignes avec Ctrl dans Historique. La molette zoome, le double-clic
+rétablit la vue et le survol montre puissance et couple au même régime.
+Les courbes en km/h et en tr/min sont séparées pour éviter une comparaison
+trompeuse. Vérifiez que les paramètres du banc sont identiques.
+
+Compilation vérifiée pour UNO R4 Minima et R3. Essais logiciels sur données
+simulées. La carte, le bouton et le banc physiques restent à valider.
