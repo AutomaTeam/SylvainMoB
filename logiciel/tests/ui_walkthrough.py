@@ -32,7 +32,7 @@ storage_module.library_dir = config_module.library_dir
 analysis_module.desktop_dir = config_module.desktop_dir
 settings_module.desktop_dir = config_module.desktop_dir
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QApplication
 
 from banc.commissioning import milestones
@@ -86,6 +86,9 @@ def main(out_dir):
     ctx.sounds.silent = True  # les bips sont notés, pas joués
 
     shot("01_accueil")
+    QTimer.singleShot(100, lambda: app.activeModalWidget().reject())
+    window.show_guide()
+    assert window.current_page() is dash
     for key in ("wiring", "troubleshoot", "settings", "diagnostics", "library", "compare", "analysis"):
         window.go_to(key)
         shot(f"02_vide_{key}")
@@ -261,6 +264,14 @@ def main(out_dir):
     pump(app, 0.2)
     assert any("Gicleur 72" in (window.library.table.item(row, 7).text() or "")
                for row in range(window.library.table.rowCount()))
+    library = window.library
+    library.table.selectRow(0)
+    library.source.setCurrentIndex(1)
+    assert not library.delete_button.isEnabled()
+    assert library.table.rowCount() == sum(not r.simulated for r in library.runs)
+    library.source.setCurrentIndex(2)
+    assert library.table.rowCount() == sum(r.simulated for r in library.runs)
+    library.source.setCurrentIndex(0)
     window.library.search.setText("gicleur 72")
     pump(app, 0.1)
     assert window.library.table.rowCount() == 1
@@ -302,6 +313,8 @@ def main(out_dir):
 
     # Étalonnage de l'inertie par masse tombante, sur le simulateur
     from banc.ui.page_calibration import CalibrationDialog
+    # Le tir précédent injectait des pertes aléatoires. Étalonner sur un signal propre.
+    dash.faults_check.setChecked(False)
     truth = ctx.link.virtual.bench.inertia
     calibration = CalibrationDialog(ctx, window)
     calibration.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)

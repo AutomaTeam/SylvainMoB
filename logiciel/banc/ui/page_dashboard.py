@@ -1,6 +1,7 @@
 """Tableau de bord : connexion, cadrans en direct et commande du tir."""
 from __future__ import annotations
 
+from collections import deque
 import html
 import logging
 import time
@@ -65,7 +66,7 @@ class DashboardPage(QWidget):
         self.setObjectName("Page")
         self.ctx = ctx
         self.live = LiveValues()
-        self._history: list[tuple[float, float, float, float]] = []
+        self._history: deque[tuple[float, float, float, float]] = deque()
         self._last_counts = (0, 0)
         self._last_history_at = 0.0
         self._lost_at_start = 0
@@ -165,7 +166,7 @@ class DashboardPage(QWidget):
         side = QVBoxLayout(side_body)
         side.setContentsMargins(0, 0, 0, 0)
         side.setSpacing(12)
-        side_area = QScrollArea()
+        self.side_area = side_area = QScrollArea()
         side_area.setWidgetResizable(True)
         side_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         side_area.setFixedWidth(304)
@@ -289,7 +290,7 @@ class DashboardPage(QWidget):
         self.sim_frame, sim_layout = card("Simulateur")
         self.sim_frame.setFixedWidth(side_widget_width)
         self.sim_run_button = QPushButton("Jouer un tir complet")
-        self.sim_run_button.setProperty("kind", "ghost")
+        self.sim_run_button.setProperty("kind", "primary")
         self.sim_run_button.clicked.connect(self.play_simulated_run)
         sim_layout.addWidget(self.sim_run_button)
         throttle_row = QHBoxLayout()
@@ -304,7 +305,7 @@ class DashboardPage(QWidget):
         self.faults_check.toggled.connect(self._faults_toggled)
         sim_layout.addWidget(self.faults_check)
         self.sim_frame.hide()
-        side.addWidget(self.sim_frame)
+        side.insertWidget(0, self.sim_frame)
         side.addStretch(1)
 
         self.refresh_ports()
@@ -328,7 +329,7 @@ class DashboardPage(QWidget):
         steps = milestones(self.ctx.cfg, self.ctx.has_real_run())
         self._next_milestone = step = next_milestone(steps)
         # En démo, le faux historique n'a pas besoin de mise en service
-        if step is None or config_module.DEMO_DIR is not None:
+        if step is None or config_module.DEMO_DIR is not None or self.ctx.link.simulated:
             self.config_banner.hide()
             return
         done = sum(s.done for s in steps)
@@ -423,6 +424,15 @@ class DashboardPage(QWidget):
             gauge.reset_peak()
             gauge.set_value(0.0)
         self.sim_frame.setVisible(link.connected and link.simulated)
+        self.side_area.verticalScrollBar().setValue(0)
+        self.refresh_milestone()
+        for curve in (self.history_rpm, self.history_speed, self.history_power):
+            curve.clear()
+        self.rate_b.setText("—")
+        self.rate_r.setText("—")
+        self.air_row.hide()
+        self.temp_row.hide()
+        self.afr_row.hide()
         self.throttle.setValue(0)
         self.connect_button.setText("Déconnecter" if link.connected and not link.simulated else "Connecter")
         self.connect_button.setProperty("kind", "ghost" if link.connected and not link.simulated else "primary")
@@ -448,7 +458,7 @@ class DashboardPage(QWidget):
 
     def play_simulated_run(self) -> None:
         virtual = self.ctx.link.virtual
-        if virtual is None:
+        if virtual is None or self.ctx.recorder.state != RunRecorder.IDLE:
             return
         virtual.bench.omega = 0.0
         virtual.play_run(idle_s=1.5, wot_s=6.5, coast_s=3.5)
@@ -572,6 +582,8 @@ class DashboardPage(QWidget):
         link = self.ctx.link
         state = self.ctx.recorder.state
         recording = state == RunRecorder.RECORDING
+        self.sim_run_button.setEnabled(link.simulated and state == RunRecorder.IDLE)
+        self.sim_button.setEnabled(not recording and (not link.connected or link.simulated))
         self.run_button.setEnabled(link.connected)
         self.run_button.setText("ARRÊTER LE TIR" if recording else "DÉMARRER LE TIR")
         self.run_button.setProperty("kind", "danger" if recording else "primary")
@@ -583,6 +595,7 @@ class DashboardPage(QWidget):
             set_chip(self.state_chip, "Non connecté", theme.FAINT)
             self.timer_label.setText("00:00,0")
         elif recording:
+            self.side_area.ensureWidgetVisible(self.run_button)
             set_chip(self.state_chip, "Enregistrement", theme.ERROR)
         elif state == RunRecorder.ARMED:
             set_chip(self.state_chip, "Armé : en attente d'accélération", theme.BRASS)
@@ -643,7 +656,9 @@ class DashboardPage(QWidget):
         self.temp_value.setText(temp_text)
         self.afr_row.setVisible(bool(afr))
         self.afr_value.setText(afr)
-        self.afr_value.setStyleSheet(f"color: {color};")
+        style = f"color: {color};"
+        if self.afr_value.styleSheet() != style:
+            self.afr_value.setStyleSheet(style)
 
     def readiness_checks(self):
         link = self.ctx.link
@@ -687,7 +702,7 @@ class DashboardPage(QWidget):
         if not link.connected:
             return link.error or "Non connecté"
         if link.simulated:
-            return "SIMULATEUR : les données ne proviennent pas d'une mesure réelle"
+            return "Simulation · données fictives"
         firmware = link.stats.firmware
         if firmware:
             return f"Arduino UNO connecté  ·  firmware {firmware}"
@@ -695,8 +710,10 @@ class DashboardPage(QWidget):
 
     def tick(self) -> None:
         link = self.ctx.link
-        self.subtitle.setText(self._subtitle_text())
-        self.subtitle.setStyleSheet(f"color: {theme.BRASS};" if link.simulated else "")
+        subtitle = self._subtitle_text()
+        if self.subtitle.text() != subtitle:
+            self.subtitle.setText(subtitle)
+            self.subtitle.setStyleSheet(f"color: {theme.BRASS};" if link.simulated else "")
 
         if self._reconnect is not None and not link.connected:
             self._try_reconnect()
@@ -707,8 +724,9 @@ class DashboardPage(QWidget):
         if not message and link.connected and firmware_is_outdated(link.stats):
             message = (f"L'UNO contient le firmware {link.stats.firmware}, ce logiciel fournit la version "
                        f"{FIRMWARE_VERSION} : téléversez-la depuis la page Câblage.")
-        self.link_banner.label.setText(message)
-        self.link_banner.setVisible(bool(message))
+        if self.link_banner.label.text() != message:
+            self.link_banner.label.setText(message)
+            self.link_banner.setVisible(bool(message))
         if link.error and not link.connected:
             self._connection_lost()
 
@@ -765,7 +783,7 @@ class DashboardPage(QWidget):
             self._history.append((now_us / 1e6, self.live.rpm, self.live.speed_kmh, self.live.power_ch * 10.0))
             cutoff = now_us / 1e6 - HISTORY_S
             while self._history and self._history[0][0] < cutoff:
-                self._history.pop(0)
+                self._history.popleft()
             if not (visible and self.history_card.isVisible()):
                 return
             data = np.array(self._history)

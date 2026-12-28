@@ -5,7 +5,7 @@ import time
 
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QLabel, QMainWindow, QPushButton,
+from PySide6.QtWidgets import (QApplication, QDialog, QButtonGroup, QFrame, QHBoxLayout, QLabel, QMainWindow, QPushButton,
                                QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
 
 from .. import APP_NAME, APP_VERSION
@@ -27,9 +27,9 @@ COMPACT_BELOW_WIDTH = 1150
 NAV = [
     ("dashboard", "Tableau de bord"),
     ("analysis", "Analyse du tir"),
-    ("journal", "Journal de réglage"),
-    ("compare", "Comparaison"),
     ("library", "Historique"),
+    ("compare", "Comparaison"),
+    ("journal", "Journal de réglage"),
     ("diagnostics", "Diagnostic"),
     ("troubleshoot", "Dépannage"),
     ("wiring", "Câblage"),
@@ -92,8 +92,6 @@ class MainWindow(QMainWindow):
 
         self.ctx.navigate.connect(self.go_to)
         self.ctx.toast.connect(self.show_toast)
-        self.go_to("dashboard")
-
         self._toast_timer = QTimer(self)
         self._toast_timer.setSingleShot(True)
         self._toast_timer.timeout.connect(self.toast.hide)
@@ -144,7 +142,7 @@ class MainWindow(QMainWindow):
         brand.addWidget(names_box)
         brand.addStretch(1)
         layout.addLayout(brand)
-        layout.addSpacing(18)
+        layout.addSpacing(4)
 
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
@@ -153,6 +151,7 @@ class MainWindow(QMainWindow):
             button = QPushButton(f"  {label}")
             button.setObjectName("Nav")
             button.setToolTip(label)
+            button.setAccessibleName(label)
             button.setCheckable(True)
             button.setIconSize(QSize(20, 20))
             button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -162,6 +161,13 @@ class MainWindow(QMainWindow):
             layout.addWidget(button)
         layout.addStretch(1)
 
+        self.help_button = QPushButton("Guide rapide · F1")
+        self.help_button.setAccessibleName("Guide rapide")
+        self.help_button.setToolTip("Guide rapide (F1)")
+        self.help_button.clicked.connect(self.show_guide)
+        layout.addWidget(self.help_button)
+        QShortcut(QKeySequence("F1"), self).activated.connect(self.show_guide)
+        QShortcut(QKeySequence("Alt+Home"), self).activated.connect(lambda: self.go_to("dashboard"))
         self.status_label = QLabel("Non connecté")
         self.status_label.setObjectName("Faint")
         self.status_label.setWordWrap(True)
@@ -170,15 +176,50 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event) -> None:
         self._apply_sidebar_mode(self.width() < COMPACT_BELOW_WIDTH)
+        small = self.height() < 590
+        for button in self.nav_buttons.values():
+            button.setStyleSheet("padding: 5px 10px;" if small else "")
         super().resizeEvent(event)
 
     def _apply_sidebar_mode(self, compact: bool) -> None:
         """Sur un écran étroit, la barre latérale ne garde que les icônes."""
         self.sidebar.setFixedWidth(64 if compact else 214)
+        self.help_button.setText("?" if compact else "Guide rapide · F1")
+        self.help_button.setStyleSheet("padding: 5px;" if compact else "")
         self.brand_names.setVisible(not compact)
         self.status_label.setVisible(not compact)
         for key, label in NAV:
             self.nav_buttons[key].setText("" if compact else f"  {label}")
+
+    def show_guide(self) -> None:
+        if self.ctx.recorder.state != RunRecorder.IDLE:
+            self.show_toast("Guide disponible après la fin du tir ou l’annulation de l’armement.")
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Guide rapide")
+        layout = QVBoxLayout(dialog)
+        layout.setSpacing(10)
+        layout.setContentsMargins(20, 16, 20, 16)
+        for key, title, detail in (
+            ("dashboard", "Essayer sans Arduino", "Activez le simulateur puis cliquez sur « Jouer un tir complet ». "
+             "L’analyse s’ouvre automatiquement. Le tir est marqué comme simulé dans l’historique."),
+            ("wiring", "Préparer le banc", "Décrivez le câblage et installez le firmware. Sur le tableau de bord, "
+             "choisissez le port USB et cliquez sur Connecter."),
+            ("troubleshoot", "Vérifier le montage", "Suivez la vérification guidée, puis terminez la mise en service "
+             "et l’étalonnage indiqués sur le tableau de bord avant le premier tir réel."),
+            ("library", "Retrouver et comparer", "Filtrez les tirs par origine. Double-cliquez sur une ligne pour "
+             "l’analyser ou sélectionnez plusieurs lignes avec Ctrl pour les comparer."),
+        ):
+            button = QPushButton(title)
+            button.clicked.connect(lambda checked=False, target=key: (dialog.accept(), self.go_to(target)))
+            layout.addWidget(button)
+            label = QLabel(detail)
+            label.setWordWrap(True)
+            label.setFixedWidth(460)
+            layout.addWidget(label)
+        layout.addWidget(QLabel("Alt + Début   Tableau de bord      ·      F11   Plein écran      ·      Échap   Fermer"))
+        dialog.exec()
+        dialog.deleteLater()
 
     def current_page(self) -> QWidget:
         return self.stack.currentWidget().widget()
@@ -233,8 +274,11 @@ class MainWindow(QMainWindow):
             errors = sum(a.issue.level == "error" for a in alerts)
             text += f"\n⚠ {len(alerts)} alerte{'s' if len(alerts) > 1 else ''} montage"
             color = theme.ERROR if errors else theme.WARN
-        self.status_label.setText(text)
-        self.status_label.setStyleSheet(f"color: {color};" if color else "")
+        if self.status_label.text() != text:
+            self.status_label.setText(text)
+        style = f"color: {color};" if color else ""
+        if self.status_label.styleSheet() != style:
+            self.status_label.setStyleSheet(style)
         self.nav_buttons["troubleshoot"].setToolTip(
             "Dépannage : " + alerts[0].issue.title if alerts else "Dépannage")
 

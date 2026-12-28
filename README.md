@@ -5,6 +5,15 @@ le firmware horodate les impulsions, le PC calcule et affiche tout.
 
 ## Démarrer
 
+**Version 2.9** · Le **Guide rapide** (F1) permet de rejoindre directement une étape.
+**Alt + Début** revient au tableau de bord. **F11** bascule le plein écran.
+
+Dans **Historique**, choisissez les tirs réels ou simulés, puis cherchez une date, une note
+ou un réglage. Double-cliquez sur un tir pour l’analyser. Pour comparer plusieurs tirs,
+maintenez Ctrl en cliquant sur les lignes puis choisissez **Comparer la sélection**.
+Changer de filtre efface la sélection. Après une copie manuelle de fichiers dans le dossier,
+cliquez sur **Actualiser**.
+
 Double-cliquer sur **`Lancer_BancPuissance.bat`**. Rien à installer.
 
 Pour le découvrir sans matériel : **Tableau de bord**, puis **Simulateur**, puis **Jouer un tir complet**.

@@ -5,12 +5,12 @@ import logging
 import os
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QHBoxLayout, QHeaderView, QLineEdit, QMessageBox, QPushButton, QTableWidget,
+from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..config import Config, library_dir
 from ..setup_sheet import setup_summary
-from ..storage import SavedRun, list_library, load_run, save_to_library
+from ..storage import SavedRun, load_run, save_to_library
 from . import theme
 from .context import AppContext
 from .recompute import count_text, recompute_runs, stale_runs
@@ -34,9 +34,20 @@ class LibraryPage(QWidget):
         header, _, self.subtitle = page_header("Historique", "")
         self.search = QLineEdit()
         self.search.setPlaceholderText("Rechercher : notes, gicleur, galets...")
-        self.search.setFixedWidth(240)
+        self.search.setMinimumWidth(180)
+        self.search.setClearButtonEnabled(True)
+        self.source = QComboBox()
+        self.source.addItem("Tous les tirs", None)
+        self.source.addItem("Tirs réels", False)
+        self.source.addItem("Tirs simulés", True)
+        self.source.currentIndexChanged.connect(self._fill)
+        header.addWidget(self.source)
         self.search.textChanged.connect(self._fill)
         header.addWidget(self.search)
+        refresh = QPushButton("Actualiser")
+        refresh.setToolTip("Relire les fichiers du dossier après une modification externe")
+        refresh.clicked.connect(lambda: ctx.library_changed.emit())
+        header.addWidget(refresh)
         folder = QPushButton("Ouvrir le dossier")
         folder.setProperty("kind", "ghost")
         folder.clicked.connect(lambda: os.startfile(library_dir()) if os.name == "nt" else None)
@@ -64,6 +75,9 @@ class LibraryPage(QWidget):
         head.setSectionResizeMode(8, QHeaderView.ResizeMode.Stretch)
         self.table.cellDoubleClicked.connect(lambda row, _c: self.open_selected())
         self.table.itemSelectionChanged.connect(self._update_buttons)
+        self.hint = QLabel()
+        self.hint.setWordWrap(True)
+        root.addWidget(self.hint)
         root.addWidget(self.table, 1)
 
         actions = QHBoxLayout()
@@ -89,10 +103,8 @@ class LibraryPage(QWidget):
         self.reload()
 
     def reload(self) -> None:
-        self.runs = list_library()
-        count = len(self.runs)
-        self.subtitle.setText(f"{count} tir{'s' if count > 1 else ''} enregistré{'s' if count > 1 else ''}, "
-                              "toujours recalculables depuis les impulsions brutes")
+        self.runs = self.ctx.library_runs()
+        self._index = [(r, setup_summary(r.setup) if r.setup else "") for r in self.runs]
         self._fill()
         self._update_stale_banner()
 
@@ -106,11 +118,16 @@ class LibraryPage(QWidget):
         self.stale_banner.setVisible(count > 0)
 
     def _fill(self) -> None:
-        query = self.search.text().strip().lower()
-        shown = [r for r in self.runs if not query or query in r.notes.lower() or query in r.name.lower()
-                 or query in setup_summary(r.setup).lower()]
+        query = self.search.text().strip().casefold()
+        source = self.source.currentData()
+        shown = [(r, sheet) for r, sheet in self._index
+                 if (source is None or r.simulated == source)
+                 and (not query or query in " ".join((r.name, r.date, sheet, r.notes)).casefold())]
+        self.subtitle.setText(f"{len(shown)} / {len(self.runs)} tirs")
+        # Une ligne filtrée peut changer de tir. Ne jamais reporter la sélection.
+        self.table.clearSelection()
         self.table.setRowCount(len(shown))
-        for row, run in enumerate(shown):
+        for row, (run, sheet) in enumerate(shown):
             summary = run.summary
             name = run.name.replace("tir_dyno_", "") + ("  (simulé)" if run.simulated else "")
             values = [name, run.date,
@@ -118,13 +135,13 @@ class LibraryPage(QWidget):
                       f"{fr_number(summary.get('peak_torque', 0), 2)} N·m",
                       f"{fr_number(summary.get('max_speed', 0), 1)} km/h",
                       f"{fr_number(summary.get('max_rpm', 0), 0)} tr/min",
-                      summary.get("quality", ""), setup_summary(run.setup) if run.setup else "", run.notes]
+                      summary.get("quality", ""), sheet, run.notes]
             for column, value in enumerate(values):
                 item = QTableWidgetItem(str(value))
                 item.setData(Qt.ItemDataRole.UserRole, str(run.path))
                 self.table.setItem(row, column, item)
             # La fiche complète ne tient pas dans la colonne
-            self.table.item(row, 7).setToolTip(setup_summary(run.setup) if run.setup else "")
+            self.table.item(row, 7).setToolTip(sheet)
             self.table.item(row, 2).setForeground(theme.qcolor(theme.POWER))
             self.table.item(row, 3).setForeground(theme.qcolor(theme.TORQUE))
             self.table.item(row, 6).setForeground(theme.qcolor(QUALITY_COLORS.get(summary.get("quality"), theme.MUTED)))
@@ -138,6 +155,15 @@ class LibraryPage(QWidget):
 
     def _update_buttons(self) -> None:
         count = len(self._selected_paths())
+        if not self.runs:
+            hint = "Aucun tir enregistré. Pour essayer, ouvrez le tableau de bord puis le simulateur."
+        elif not self.table.rowCount():
+            hint = "Aucun résultat. Effacez la recherche ou choisissez « Tous les tirs »."
+        elif count > 1:
+            hint = f"{count} tirs sélectionnés · Cliquez sur Comparer la sélection."
+        else:
+            hint = "Double-cliquez pour analyser un tir. Pour en comparer plusieurs, maintenez Ctrl et cliquez sur les lignes."
+        self.hint.setText(hint)
         self.open_button.setEnabled(count == 1)
         self.notes_button.setEnabled(count == 1)
         self.compare_button.setEnabled(count >= 1)

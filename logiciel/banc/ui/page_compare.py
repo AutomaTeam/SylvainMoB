@@ -16,7 +16,7 @@ from ..journal import weather_warning
 from ..processing import RunResult
 from ..setup_sheet import (Sample, acceleration_time, acceleration_window, compare_groups, group_samples,
                            overall_verdict, pooled_spread_pct, setup_difference, setup_summary, spread_pct)
-from ..storage import SavedRun, list_library, read_table_file, roller_of
+from ..storage import SavedRun, read_table_file, roller_of
 from . import theme
 from .context import AppContext
 from .recompute import recompute_runs, stale_runs
@@ -133,7 +133,7 @@ class ComparePage(QWidget):
     def reload(self) -> None:
         self.run_list.blockSignals(True)
         self.run_list.clear()
-        runs = list_library()
+        runs = self.ctx.library_runs()
         known = {str(run.path) for run in runs} | set(self._files)
         self._selected = [path for path in self._selected if path in known]
         self._cache = {key: value for key, value in self._cache.items() if key.split("|")[0] in known}

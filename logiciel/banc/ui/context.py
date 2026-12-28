@@ -39,17 +39,15 @@ class AppContext(QObject):
         self.calibrating = False  # pendant un étalonnage, le départ automatique d'un tir est suspendu
         self.health = HealthMonitor()
         self.sounds = Sounds(app_data_dir() / "sons")
-        self._real_run: bool | None = None
-        self.library_changed.connect(self._forget_real_run)
+        self._library: list[SavedRun] | None = None
+        self.library_changed.connect(self._invalidate_library)
 
-    def _forget_real_run(self) -> None:
-        self._real_run = None
+    def _invalidate_library(self) -> None:
+        self._library = None
 
     def has_real_run(self) -> bool:
         """Un vrai tir (pas simulé) est-il dans l'historique ? Mémorisé jusqu'au prochain changement."""
-        if self._real_run is None:
-            self._real_run = any(not run.simulated for run in self.library_runs())
-        return self._real_run
+        return any(not run.simulated for run in self.library_runs())
 
     def beep(self, name: str) -> None:
         self.sounds.enabled = self.cfg.sounds_enabled
@@ -60,10 +58,14 @@ class AppContext(QObject):
         self.show_alerts.emit()
 
     def library_runs(self) -> list[SavedRun]:
-        try:
-            return storage.list_library()
-        except OSError:
-            return []
+        """Instantané partagé en lecture seule jusqu'au signal library_changed."""
+        if self._library is None:
+            try:
+                self._library = storage.list_library()
+            except OSError:
+                logging.exception("Lecture de l'historique impossible")
+                return []
+        return self._library.copy()
 
     def save_config(self) -> None:
         save_config(self.cfg)
