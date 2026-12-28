@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -37,6 +38,7 @@ class SavedRun:
     lambda_us: list[int] = field(default_factory=list)
     lambda_raw: list[int] = field(default_factory=list)
     engine_temp: list = field(default_factory=list)  # [début, fin] en °C, None si non mesurée
+    favorite: bool = False
 
     def analyse(self, cfg: Config | None = None) -> RunResult:
         used = cfg or Config.from_dict(self.config)
@@ -65,7 +67,7 @@ def crop_run(run: SavedRun, start: float, end: float) -> SavedRun:
                    t_r_us=roller, t_b_us=[t for t in run.t_b_us if lo <= t <= hi],
                    resets_us=[t for t in run.resets_us if lo <= t <= hi],
                    lambda_us=[t for t, _ in samples], lambda_raw=[v for _, v in samples],
-                   engine_temp=[])
+                   engine_temp=[], favorite=False)
 
 
 def attach_engine_data(result: RunResult, run: SavedRun, cfg: Config) -> None:
@@ -177,6 +179,8 @@ def save_to_library(run: SavedRun, result: RunResult | None, cfg: Config, folder
         "t_b_us": [int(x) for x in run.t_b_us],
         "t_r_us": [int(x) for x in run.t_r_us],
     }
+    if run.favorite:
+        payload["favorite"] = True
     if run.lambda_us:
         payload["lambda_us"] = [int(x) for x in run.lambda_us]
         payload["lambda_raw"] = [int(x) for x in run.lambda_raw]
@@ -202,7 +206,19 @@ def load_run(path: Path) -> SavedRun:
                     config=data.get("config", {}), zone=tuple(zone) if zone else None,
                     summary=data.get("summary", {}), setup=clean_setup(data.get("setup")),
                     lambda_us=list(data.get("lambda_us", [])), lambda_raw=list(data.get("lambda_raw", [])),
-                    engine_temp=_temps(data.get("engine_temp")))
+                    engine_temp=_temps(data.get("engine_temp")), favorite=data.get("favorite") is True)
+
+
+def set_favorite(path: Path, favorite: bool) -> None:
+    """Marque un tir sans toucher au reste, ni à sa date : l'historique est trié par date de fichier."""
+    path = Path(path)
+    data = _load_payload(path)
+    data["favorite"] = bool(favorite)
+    stat = path.stat()
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    os.utime(temporary, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    temporary.replace(path)
 
 
 def _temps(value) -> list:

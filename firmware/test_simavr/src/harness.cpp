@@ -162,6 +162,52 @@ void setup() {
   step(F("lambda_off"));
   runFirmwareFor(300);
 
+  // 9. Carte ardyno : D3 a 0 V au repos (555), etincelle = creneau HAUT de 2 ms ; rouleau sur D2
+  step(F("ardyno_pose"));  // le front de la mise en place, vu par le cablage classique, reste ici
+  PORTD |= B_MASK;
+  PORTD &= ~R_MASK;
+  runFirmwareFor(20);
+  step(F("ardyno"));
+  command("SET BB 2000");
+  command("SET BR 8000");
+  command("SET WI A");
+  for (uint8_t i = 0; i < 25; i++) {
+    PORTD |= R_MASK;
+    delay(2);
+    PORTD &= ~R_MASK;
+    if (i % 5 == 0) {
+      pulse(B_MASK, 300);
+    }
+    runFirmwareFor(18);
+  }
+  // Parasite : front montant sur D3 deja retombe a l'entree de l'ISR
+  step(F("ardyno_parasite"));
+  noInterrupts();
+  PORTD |= R_MASK;
+  PORTD &= ~R_MASK;
+  interrupts();
+  runFirmwareFor(20);
+  // Autotest : l'etincelle simulee sort sur D5, a 0 V au repos
+  step(F("ardyno_autotest"));
+  command("TEST 1000 100");
+  Serial.print(F("#TESTIDLE,"));
+  Serial.println((PORTD >> 5) & 0x03);
+  runFirmwareFor(200);
+  command("TEST 0 0");
+  // 10. D3 qui reste haute : c'etait un aimant devant le capteur d'un cablage classique
+  step(F("retour_classique"));
+  PORTD |= R_MASK;
+  runFirmwareFor(200);
+  pulse(R_MASK, 300);
+  runFirmwareFor(20);
+  // 11. Cablage impose par le PC : D3 haute ne le change plus
+  step(F("impose"));
+  command("SET WI 1");
+  runFirmwareFor(200);
+  command("SET WI 2");
+  step(F("impose_classique"));
+  command("SET WI 0");
+
   Serial.println(F("#DONE"));
   Serial.flush();
   cli();

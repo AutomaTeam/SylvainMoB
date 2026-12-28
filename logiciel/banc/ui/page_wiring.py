@@ -36,6 +36,7 @@ from .. import FIRMWARE_VERSION, flasher
 from ..installation import (
     AIR_SENSORS,
     AIR_VCC,
+    ARDYNO_INPUTS,
     LAMBDA_SENSORS,
     TEMP_SENSORS,
     CABLES,
@@ -45,6 +46,7 @@ from ..installation import (
     PULLUP_TARGETS,
     ROLLER_SENSORS,
     ROLLER_SUPPLIES,
+    SHIELDS,
     SPARK_PICKUPS,
     SPARK_SUPPLIES,
     Finding,
@@ -61,6 +63,7 @@ from ..link import available_ports
 from ..plan_history import PlanHistory, changes, changes_since_check, restore, snapshot
 from ..processing import RunRecorder
 from . import theme
+from .ardyno_schema import ardyno_svg
 from .context import AppContext
 from .page_settings import _double, _integer, _NoWheelCombo
 from .widgets import card, page_header, set_chip
@@ -93,7 +96,8 @@ class FlashDialog(QDialog):
         intro.setWordWrap(True)
         layout.addWidget(intro)
         self.port_combo = QComboBox()
-        for port in available_ports():
+        self.ports = {port.device: port for port in available_ports()}
+        for port in self.ports.values():
             self.port_combo.addItem(port.label, port.device)
         layout.addWidget(self.port_combo)
         self.bar = QProgressBar()
@@ -120,6 +124,17 @@ class FlashDialog(QDialog):
         if self.port_combo.count() == 0:
             self.status.setText("Aucun port série : branchez l'UNO en USB, puis rouvrez cette fenêtre.")
             self.start_button.setEnabled(False)
+        self.port_combo.currentIndexChanged.connect(self._port_changed)
+        self._port_changed()
+
+    def _port_changed(self, *_args) -> None:
+        """La R4 est reconnue à son identifiant USB : ce téléversement-ci ne marche que sur une R3."""
+        port = self.ports.get(self.port_combo.currentData())
+        if port is None:
+            return
+        self.start_button.setEnabled(not port.is_r4)
+        self.status.setText("Carte R4 reconnue : ouvrez BancPuissance_UNO.ino (bouton « Sources ») dans Arduino IDE, "
+                            "choisissez votre carte R4 et son port, puis téléversez." if port.is_r4 else "")
 
     def start(self) -> None:
         if self.ctx.recorder.state == RunRecorder.RECORDING:
@@ -189,6 +204,8 @@ def wiring_svg(inst: Installation | None = None, markers: dict[str, list[tuple[i
     """Schéma de câblage du montage décrit : valeurs, variantes et repères des problèmes."""
     inst = inst or Installation()
     markers = markers or {}
+    if inst.ardyno:
+        return ardyno_svg(inst, markers, grounds, UNO_GROUND)
     t = theme
     uno_net = UNO_GROUND if grounds else t.MUTED
     iso_net = ISOLATED_GROUND if grounds else t.MUTED
@@ -518,21 +535,35 @@ def _engine_labels() -> dict:
     return {key: label for key, (label, _) in ENGINES.items()}
 
 
+def _classic(inst: Installation) -> bool:
+    """Champs du montage à transistor et optocoupleur, sans objet avec la carte ardyno."""
+    return not inst.ardyno
+
+
 SECTIONS: list[tuple[str, list[FieldSpec]]] = [
+    ("Carte", [
+        FieldSpec("shield", "Carte utilisée", "choice", SHIELDS,
+                  tip="En automatique, le firmware 2.4 reconnaît la carte ardyno à la connexion et choisit les "
+                      "bonnes entrées. Imposez le choix si la détection se trompe."),
+        FieldSpec("ardyno_input", "Signal du moteur", "choice", ARDYNO_INPUTS, visible=lambda i: i.ardyno),
+    ]),
     ("Bougie", [
-        FieldSpec("spark_pickup", "Capteur d'allumage", "choice", SPARK_PICKUPS),
-        FieldSpec("spark_pin", "Signal relié à", "choice", {"D2": "D2 (correct)", "D3": "Pin 3, comme le schéma du PDF"}),
-        FieldSpec("opto_used", "Optocoupleur PC817 présent", "bool"),
+        FieldSpec("spark_pickup", "Capteur d'allumage", "choice", SPARK_PICKUPS, visible=_classic),
+        FieldSpec("spark_pin", "Signal relié à", "choice", {"D2": "D2 (correct)", "D3": "Pin 3, comme le schéma du PDF"},
+                  visible=_classic),
+        FieldSpec("opto_used", "Optocoupleur PC817 présent", "bool", visible=_classic),
         FieldSpec("opto_pinout_pdf", "Broches 3 et 4 câblées selon les numéros du PDF", "bool",
-                  tip="Le schéma du PDF inverse le collecteur (4) et l'émetteur (3).", visible=lambda i: i.opto_used),
-        FieldSpec("r1_ohm", "R1, en série avec la pince", "ohms"),
-        FieldSpec("zener_v", "Zener (0 si absente)", "number", minimum=0, maximum=24, decimals=1, suffix="V"),
-        FieldSpec("r3_ohm", "R3, base du 2N2222", "ohms"),
-        FieldSpec("r2_ohm", "R2, LED du PC817", "ohms", visible=lambda i: i.opto_used),
-        FieldSpec("r4_ohm", "R4, rappel de D2 au 5 V", "ohms", visible=lambda i: i.opto_used),
-        FieldSpec("spark_supply", "Alimentation de l'étage", "choice", SPARK_SUPPLIES),
+                  tip="Le schéma du PDF inverse le collecteur (4) et l'émetteur (3).", visible=lambda i: _classic(i) and i.opto_used),
+        FieldSpec("r1_ohm", "R1, en série avec la pince", "ohms", visible=_classic),
+        FieldSpec("zener_v", "Zener (0 si absente)", "number", minimum=0, maximum=24, decimals=1, suffix="V",
+                  visible=_classic),
+        FieldSpec("r3_ohm", "R3, base du 2N2222", "ohms", visible=_classic),
+        FieldSpec("r2_ohm", "R2, LED du PC817", "ohms", visible=lambda i: _classic(i) and i.opto_used),
+        FieldSpec("r4_ohm", "R4, rappel de D2 au 5 V", "ohms", visible=lambda i: _classic(i) and i.opto_used),
+        FieldSpec("spark_supply", "Alimentation de l'étage", "choice", SPARK_SUPPLIES, visible=_classic),
         FieldSpec("spark_gnd_tied", "Masse de l'étage reliée au GND de l'UNO", "bool",
-                  tip="À cocher avec le 5 V de l'UNO, à décocher avec une alimentation isolée."),
+                  tip="À cocher avec le 5 V de l'UNO, à décocher avec une alimentation isolée.",
+                  visible=_classic),
     ]),
     ("Rouleau", [
         FieldSpec("roller_sensor", "Capteur", "choice", {k: s.label for k, s in ROLLER_SENSORS.items()}),
@@ -540,11 +571,13 @@ SECTIONS: list[tuple[str, list[FieldSpec]]] = [
         FieldSpec("roller_supply_v", "Tension d'alimentation", "number", minimum=3, maximum=48, decimals=1,
                   suffix="V", visible=lambda i: i.roller_supply != "uno"),
         FieldSpec("pullup_ohm", "Résistance de rappel", "ohms",
-                  tip="Entre la sortie du capteur et le +. 0 si absente."),
-        FieldSpec("pullup_to", "Rappel relié", "choice", PULLUP_TARGETS, visible=lambda i: i.pullup_ohm > 0),
+                  tip="Entre la sortie du capteur et le +. 0 si absente.", visible=_classic),
+        FieldSpec("pullup_to", "Rappel relié", "choice", PULLUP_TARGETS,
+                  visible=lambda i: _classic(i) and i.pullup_ohm > 0),
         FieldSpec("divider_top_ohm", "Pont : résistance en série", "ohms",
-                  tip="Entre le capteur et D3. 0 pour une liaison directe."),
-        FieldSpec("divider_bottom_ohm", "Pont : résistance vers GND", "ohms", tip="De D3 à la masse. 0 si absente."),
+                  tip="Entre le capteur et D3. 0 pour une liaison directe.", visible=_classic),
+        FieldSpec("divider_bottom_ohm", "Pont : résistance vers GND", "ohms", tip="De D3 à la masse. 0 si absente.",
+                  visible=_classic),
         FieldSpec("cfg:pulses_per_rev", "Aimants (ou cibles) sur le rouleau", "int", minimum=1, maximum=60),
         FieldSpec("gap_mm", "Distance capteur - aimant", "number", minimum=0, maximum=50, decimals=1, suffix="mm"),
     ]),
@@ -586,7 +619,7 @@ SECTIONS: list[tuple[str, list[FieldSpec]]] = [
 # Un changement de ces champs peut rendre les anti-rebonds inadaptés : ils sont alors réajustés tout seuls
 ADAPTS_BLANKING = {"cfg:pulses_per_rev", "bench_max_kmh", "engine_max_rpm", "engine", "roller_sensor"}
 # Un modèle remplace le câblage, pas ce qui décrit la mobylette et le banc
-KEPT_BY_PRESET = ("engine", "idle_rpm", "engine_max_rpm", "bench_max_kmh", "air_sensor", "air_vcc", "engine_temp_sensor",
+KEPT_BY_PRESET = ("shield_seen", "ardyno_input", "engine", "idle_rpm", "engine_max_rpm", "bench_max_kmh", "air_sensor", "air_vcc", "engine_temp_sensor",
                   "lambda_sensor", "lambda_v_low", "lambda_afr_low", "lambda_v_high", "lambda_afr_high", "uno_distance_cm",
                   "plug_resistive", "pc_on_mains")
 
@@ -770,6 +803,8 @@ class WiringPage(QWidget):
         self._load_widgets()
         self.refresh()
         ctx.config_changed.connect(self._external_change)
+        ctx.link_changed.connect(self.refresh)
+        ctx.wiring_changed.connect(self.refresh)
 
     def resizeEvent(self, event) -> None:
         narrow = self.width() < 1240
@@ -955,6 +990,8 @@ class WiringPage(QWidget):
         for key, spec in self.specs.items():
             if spec.visible is not None:
                 self.forms[key].setRowVisible(self.widgets[key], spec.visible(self.inst))
+        ardyno = self.inst.ardyno
+        self.tabs.setTabVisible(1, not ardyno)  # l'ardyno remplace tout l'étage bougie
         self.findings = check_plan(self.inst, self.ctx.cfg)
         errors = sum(f.level == "error" for f in self.findings)
         warns = sum(f.level == "warn" for f in self.findings)
@@ -968,7 +1005,7 @@ class WiringPage(QWidget):
             self.summary_text.setText("Montage cohérent. Lancez la vérification guidée pour le confirmer en vrai.")
         rest, active = d3_levels(self.inst)
         self.levels_label.setText(
-            f"Calculé pour ce montage : D3 à <b>{volts(rest)}</b> au repos et <b>{volts(active)}</b> quand le capteur "
+            f"{self._shield_text()}<br>Calculé pour ce montage : {'D2' if ardyno else 'D3'} à <b>{volts(rest)}</b> au repos et <b>{volts(active)}</b> quand le capteur "
             f"détecte (l'UNO lit 1 au-dessus de 3,0 V, 0 sous 1,5 V). Anti-rebonds : bougie "
             f"{self.ctx.cfg.blanking_bougie_us} µs, rouleau {self.ctx.cfg.blanking_rouleau_us} µs, soit "
             f"{self.ctx.cfg.speed_limit_kmh():.0f} km/h au plus.")
@@ -976,6 +1013,21 @@ class WiringPage(QWidget):
         self._refresh_checks()
         self._refresh_grounds()
         self._refresh_history()
+
+    def _shield_text(self) -> str:
+        """Ce que le firmware a reconnu, en une phrase."""
+        link, stats = self.ctx.link, self.ctx.link.stats
+        real = link.connected and not link.simulated
+        if real and stats.board:
+            how = "imposé par ce plan" if stats.wiring_forced else "reconnu automatiquement"
+            return f"Carte connectée : <b>{html.escape(stats.board_label)}</b>, câblage {how}."
+        if real and stats.firmware:
+            return (f'<span style="color:{theme.WARN}">Le firmware {html.escape(stats.firmware)} ne sait pas reconnaître '
+                    f"la carte : téléversez la version {FIRMWARE_VERSION}.</span>")
+        if self.inst.shield == "auto":
+            return ("Dernière carte reconnue : <b>ardyno</b>." if self.inst.shield_seen else
+                    "La carte ardyno sera reconnue à la connexion de l'UNO.")
+        return "Carte choisie à la main."
 
     def _refresh_history(self) -> None:
         self.undo_button.setEnabled(self.history.can_undo)

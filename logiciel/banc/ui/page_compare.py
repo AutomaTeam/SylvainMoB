@@ -7,23 +7,26 @@ from pathlib import Path
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QHeaderView, QLabel, QListWidget, QListWidgetItem,
-                               QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import (QCheckBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QListWidget, QListWidgetItem,
+                               QMessageBox, QPushButton, QSlider, QTableWidget, QTableWidgetItem, QTabWidget,
+                               QVBoxLayout, QWidget)
 
-from ..config import desktop_dir
+from ..config import Config, desktop_dir
 from ..journal import weather_warning
 from ..processing import RunResult
 from ..setup_sheet import (Sample, acceleration_time, acceleration_window, compare_groups, group_samples,
                            overall_verdict, pooled_spread_pct, setup_difference, setup_summary, spread_pct)
-from ..storage import SavedRun, read_table_file, roller_of
+from ..storage import SavedRun, crop_run, read_table_file, roller_of, save_to_library
 from . import theme
 from .context import AppContext
 from .recompute import recompute_runs, stale_runs
+from .time_plots import TimePlots, TimeSeries
 from .widgets import Banner, Plot, PlotCard, card, fr_number, page_header
 
 VERDICT_COLORS = {"gain": theme.OK, "perte": theme.ERROR, "contraste": theme.WARN, "pas_assez": theme.WARN,
                   "incertain": theme.MUTED}
+CURVES_HINT = "Survolez les courbes · molette pour zoomer · double-clic pour réinitialiser"
 
 
 def mean_text(values, unit: str) -> str:
@@ -83,13 +86,22 @@ class ComparePage(QWidget):
         self.power_plot = Plot("Régime moteur (tr/min)", "Puissance (ch)", theme.POWER)
         self.torque_plot = Plot("Régime moteur (tr/min)", "Couple moteur (N·m)", theme.TORQUE)
         self.torque_plot.setXLink(self.power_plot)
-        plots = QHBoxLayout()
+        curves_page = QWidget()
+        plots = QHBoxLayout(curves_page)
+        plots.setContentsMargins(0, 8, 0, 0)
         plots.setSpacing(12)
         plots.addWidget(PlotCard("Puissance", self.power_plot), 1)
         plots.addWidget(PlotCard("Couple moteur", self.torque_plot), 1)
-        right.addLayout(plots, 3)
+        self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
+        self.tabs.tabBar().setExpanding(False)
+        self.tabs.addTab(curves_page, "Puissance et couple")
+        self.tabs.addTab(self._build_four_graphs(), "4 graphiques")
+        self.tabs.setCornerWidget(self._build_smoothing())
+        self.tabs.currentChanged.connect(lambda _index: self._clear_details())
+        right.addWidget(self.tabs, 3)
 
-        self.details = QLabel("Survolez une courbe pour lire les valeurs · molette pour zoomer · double-clic pour réinitialiser")
+        self.details = QLabel(CURVES_HINT)
         self.details.setWordWrap(True)
         right.addWidget(self.details)
         for plot in (self.power_plot, self.torque_plot):
@@ -133,8 +145,171 @@ class ComparePage(QWidget):
         right.addWidget(self.repeat_label)
 
         self._selected: list[str] = []
+        self._rows: list[tuple] = []
+        self._time_rows: list[tuple] = []  # (chemin, tir, résultat, couleur, décalage)
+        self._time_view: tuple | None = None
+        self._smoothing: float | None = None  # None : chaque tir garde son propre lissage
         ctx.library_changed.connect(self.reload)
         self.reload()
+
+    def _build_four_graphs(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 8, 0, 0)
+        layout.setSpacing(6)
+        frame, frame_layout = card()
+        self.four = TimePlots(columns=2, zone_tip="Faites glisser les bords pour choisir la partie à garder.")
+        self.four.hovered.connect(self._time_details_at)
+        self.four.left.connect(self._clear_details)
+        frame_layout.addWidget(self.four)
+        layout.addWidget(frame, 1)
+        tools = QHBoxLayout()
+        self.align_check = QCheckBox("Caler les départs")
+        self.align_check.setToolTip("Superpose les tirs au début de leur accélération, placé à 0 s.")
+        self.align_check.setChecked(True)
+        self.align_check.toggled.connect(lambda _on: self._redraw())
+        tools.addWidget(self.align_check)
+        tools.addStretch(1)
+        self.zoom = QPushButton("Zoom sur la zone")
+        self.zoom.clicked.connect(lambda: self.four.zoom(*self.four.zone()))
+        self.crop = QPushButton("Garder la zone en copie")
+        self.crop.setToolTip("Découpe tous les tirs cochés entre les deux bords de la zone dorée. "
+                             "Les tirs originaux sont conservés.")
+        self.crop.clicked.connect(self.crop_selected)
+        tools.addWidget(self.zoom)
+        tools.addWidget(self.crop)
+        layout.addLayout(tools)
+        return page
+
+    def _build_smoothing(self) -> QWidget:
+        corner = QWidget()
+        layout = QHBoxLayout(corner)
+        layout.setContentsMargins(0, 0, 0, 4)
+        layout.setSpacing(8)
+        self.raw_check = QCheckBox("Points bruts")
+        self.raw_check.setToolTip("Superposer les mesures de vitesse et de régime avant lissage (4 graphiques).")
+        self.raw_check.toggled.connect(self._toggle_raw)
+        layout.addWidget(self.raw_check)
+        layout.addSpacing(10)
+        layout.addWidget(QLabel("Lissage"))
+        self.smooth_slider = QSlider(Qt.Orientation.Horizontal)
+        self.smooth_slider.setRange(1, 30)
+        self.smooth_slider.setFixedWidth(140)
+        self.smooth_slider.setToolTip("Même lissage pour tous les tirs cochés, sur cette page seulement : "
+                                      "les tirs enregistrés ne changent pas.")
+        self.smooth_slider.valueChanged.connect(self._smoothing_moved)
+        layout.addWidget(self.smooth_slider)
+        self.smooth_value = QLabel("0,50 s")
+        self.smooth_value.setObjectName("Readout")
+        self.smooth_value.setFixedWidth(48)
+        layout.addWidget(self.smooth_value)
+        self.smooth_reset = QPushButton("D'origine")
+        self.smooth_reset.setProperty("kind", "ghost")
+        self.smooth_reset.setToolTip("Revenir au lissage enregistré avec chaque tir.")
+        self.smooth_reset.clicked.connect(self._reset_smoothing)
+        layout.addWidget(self.smooth_reset)
+        self._smooth_timer = QTimer(self)
+        self._smooth_timer.setSingleShot(True)
+        self._smooth_timer.setInterval(180)
+        self._smooth_timer.timeout.connect(self._apply_smoothing)
+        return corner
+
+    def _toggle_raw(self, shown: bool) -> None:
+        self.four.set_raw_visible(shown)
+        if shown:
+            self.tabs.setCurrentIndex(1)  # les mesures brutes n'existent qu'en fonction du temps
+
+    def _smoothing_moved(self, value: int) -> None:
+        self.smooth_value.setText(f"{fr_number(value / 10.0, 2)} s")
+        self._smooth_timer.start()
+
+    def _apply_smoothing(self) -> None:
+        self._smooth_timer.stop()
+        self._smoothing = self.smooth_slider.value() / 10.0
+        self._redraw()
+
+    def _reset_smoothing(self) -> None:
+        self._smooth_timer.stop()
+        self._smoothing = None
+        self._redraw()
+
+    def _run_config(self, run: SavedRun) -> Config:
+        cfg = Config.from_dict(run.config)
+        if self._smoothing is not None:
+            cfg.smoothing_s = self._smoothing
+        return cfg
+
+    def _show_smoothing(self) -> None:
+        """Le curseur suit les tirs cochés tant qu'aucun lissage commun n'a été choisi."""
+        values = [self._run_config(run).smoothing_s for _, run, result, _, _ in self._time_rows if result.has_raw]
+        for widget in (self.smooth_slider, self.raw_check, self.crop):
+            widget.setEnabled(bool(values))
+        self.zoom.setEnabled(bool(self._time_rows))
+        self.smooth_reset.setEnabled(self._smoothing is not None)
+        if values and not self._smooth_timer.isActive():
+            self.smooth_slider.blockSignals(True)
+            self.smooth_slider.setValue(round(values[0] * 10))
+            self.smooth_slider.blockSignals(False)
+            self.smooth_value.setText(f"{fr_number(values[0], 2)} s" if len(set(values)) == 1 else "mixte")
+
+    def _draw_time(self, rows: list[tuple]) -> None:
+        aligned = self.align_check.isChecked()
+        self._time_rows = [(path, run, result, color, result.zone[0] if aligned else 0.0)
+                           for path, run, result, color in rows if len(result.t)]
+        view = (aligned, tuple(row[0] for row in self._time_rows))
+        # Changer le lissage ne doit perdre ni le zoom ni la zone choisie
+        same = view == self._time_view
+        self._time_view = view
+        self.four.set_x_label("Temps depuis le départ (s)" if aligned else "Temps (s)")
+        self.four.set_runs([TimeSeries(result, color, offset) for _, _, result, color, offset in self._time_rows], same)
+        if self._time_rows and not same:
+            self.four.set_zone((min(r.zone[0] - offset for _, _, r, _, offset in self._time_rows),
+                                max(r.zone[1] - offset for _, _, r, _, offset in self._time_rows)))
+        self._show_smoothing()
+
+    def _time_details_at(self, x: float) -> None:
+        values = []
+        for _, run, r, color, offset in self._time_rows:
+            t = x + offset
+            if r.t[0] <= t <= r.t[-1]:
+                speed, rpm, torque, power = (float(np.interp(t, r.t, ys)) for ys in
+                                             (r.speed_kmh, r.rpm, r.torque_engine, r.power_ch))
+                values.append(f'<span style="color:{color}">{html.escape(run.name.removeprefix("tir_dyno_"))}'
+                              f" · {fr_number(speed, 1)} km/h · {fr_number(rpm, 0)} tr/min · {fr_number(torque, 2)} N·m"
+                              f" · {fr_number(power, 2)} ch</span>")
+        self.details.setText(f"{fr_number(x, 2)} s &nbsp; " + " &nbsp; ".join(values))
+
+    def crop_selected(self) -> None:
+        """Découpe tous les tirs cochés sur la même zone ; les copies remplacent les originaux dans la sélection."""
+        if self._smooth_timer.isActive():
+            self._apply_smoothing()
+        low, high = self.four.zone()
+        ready = []
+        for path, run, result, _, offset in self._time_rows:
+            if not result.has_raw:
+                continue  # un fichier relu n'a pas d'impulsions à découper
+            try:
+                copy = crop_run(run, max(low + offset, 0.0), min(high + offset, float(result.t[-1])))
+                cfg = self._run_config(run)
+                ready.append((path, run, copy, copy.analyse(cfg), cfg))
+            except ValueError as exc:
+                QMessageBox.warning(self, "Découpe impossible", f"{run.name} : {exc}\n\nAucun tir n'a été découpé.")
+                return
+        if not ready:
+            return
+        replaced = {}
+        try:
+            for path, run, copy, result, cfg in ready:
+                replaced[path] = str(save_to_library(copy, result, cfg, run.path.parent))
+        except OSError as exc:
+            QMessageBox.warning(self, "Découpe incomplète", str(exc))
+        if not replaced:
+            return
+        self._selected = [replaced.get(path, path) for path in self._selected]
+        self.ctx.library_changed.emit()
+        count = len(replaced)
+        self.ctx.toast.emit(f"{count} extrait{'s' if count > 1 else ''} enregistré{'s' if count > 1 else ''} · "
+                            "tirs originaux conservés")
 
     def reload(self) -> None:
         self.run_list.blockSignals(True)
@@ -147,7 +322,8 @@ class ComparePage(QWidget):
         for run in runs:
             power = run.summary.get("peak_power", 0)
             mark = "  (simulé)" if run.simulated else ""
-            text = f"{run.name.replace('tir_dyno_', '')}{mark}\n{fr_number(power, 2)} ch"
+            star = "★ " if run.favorite else ""
+            text = f"{star}{run.name.replace('tir_dyno_', '')}{mark}\n{fr_number(power, 2)} ch"
             if run.notes:
                 text += f"  ·  {run.notes[:30]}"
             if run.setup:
@@ -170,6 +346,8 @@ class ComparePage(QWidget):
 
     def clear_selection(self) -> None:
         self._selected.clear()
+        self._smooth_timer.stop()
+        self._smoothing = None
         self.reload()
 
     def select_runs(self, paths: list[str]) -> None:
@@ -209,17 +387,19 @@ class ComparePage(QWidget):
         self._redraw()
 
     def _analysed(self, run: SavedRun):
-        key = f"{run.path}|{run.path.stat().st_mtime}"
+        key = f"{run.path}|{run.path.stat().st_mtime}|{self._smoothing}"
         if key not in self._cache:
-            self._cache[key] = run.analyse()
+            self._cache[key] = run.analyse(self._run_config(run))
         return self._cache[key]
 
     def _clear_details(self):
         for plot in (self.power_plot, self.torque_plot):
             plot.cursor.hide()
-        if getattr(self, "_incompatible", False):
+        if getattr(self, "_incompatible", False) and self.tabs.currentIndex() == 0:
+            self.details.setText("Axes incompatibles. Sélectionnez uniquement des tirs en km/h ou uniquement des tirs "
+                                 "en tr/min.")
             return
-        self.details.setText("Survolez les courbes · molette pour zoomer · double-clic pour réinitialiser")
+        self.details.setText(CURVES_HINT)
 
     def _details_at(self, x):
         if not self._rows:
@@ -240,7 +420,7 @@ class ComparePage(QWidget):
             plot.getPlotItem().removeItem(curve)
         self._curves.clear()
 
-        rows = []
+        rows, time_rows = [], []
         for index, path in enumerate(self._selected):
             if path in self._files:
                 run, result = self._files[path]
@@ -255,6 +435,8 @@ class ComparePage(QWidget):
                     continue
             color = theme.RUN_COLORS[index % len(theme.RUN_COLORS)]
             rows.append((run, result, color))
+            time_rows.append((path, run, result, color))
+        self._draw_time(time_rows)
 
         self._incompatible = len({r.curve_is_speed for _, r, _ in rows}) > 1
         self._clear_details()
@@ -265,7 +447,6 @@ class ComparePage(QWidget):
         if self._incompatible:
             self._rows = []
             rows = []
-            self.details.setText("Axes incompatibles. Sélectionnez uniquement des tirs en km/h ou uniquement des tirs en tr/min.")
         for run, result, color in rows:
             for plot, values in ((self.power_plot, result.curve_power), (self.torque_plot, result.curve_torque)):
                 curve = plot.curve(color, 2.2)

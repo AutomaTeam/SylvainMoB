@@ -12,8 +12,22 @@ Installez Arduino UNO R4 Boards via le gestionnaire de cartes, sélectionnez
 Arduino UNO R4 Minima et son port USB, puis téléversez. Fermez le moniteur
 série avant de cliquer sur Connecter dans le tableau de bord.
 Le bouton de téléversement intégré et le fichier .hex concernent la R3.
-Le protocole reste en version 2.3. Pour la R4, utilisez le croquis de ce ZIP.
+Le firmware passe en version 2.4 : retéléversez-le, même si la R4 marchait
+déjà avec la 2.3. Pour la R4, utilisez le croquis de ce ZIP.
 Guide officiel https://docs.arduino.cc/tutorials/uno-r4-minima/cheat-sheet/
+
+Carte ardyno (2STROKESTUFFING) sur la R3 ou la R4
+Elle s’enfiche sur l’UNO et remplace le PC817 et le pont diviseur.
+  • Roller RPM : capteur Hall NPN du rouleau. + (5 V), S signal, − masse.
+  • Cap Engine RPM : pince du fil de bougie sur S, masse du moteur sur −.
+  • Hall Engine RPM : capteur Hall du moteur, à la place de la pince.
+Le rouleau arrive alors sur D2 et le moteur sur D3, l’inverse du câblage
+classique. Le firmware 2.4 reconnaît la carte à la connexion et choisit les
+bonnes entrées. Moteur arrêté, page Câblage : vérifiez que « Carte connectée »
+annonce bien votre UNO et la carte ardyno. Sinon, choisissez « Carte ardyno »
+dans Carte utilisée. Avec un capteur Hall moteur, faites toujours ce choix à la
+main : un aimant arrêté devant lui peut tromper la détection.
+Un capteur en 12 V garde son alimentation : seuls S et − vont au bornier.
 
 3. Bouton de tir
 Sur le tableau de bord ou le grand affichage, un appui lance le tir et le
@@ -26,10 +40,11 @@ suivant le termine. Le bouton commande uniquement l’enregistrement.
 Après l’arrêt, revenez au tableau de bord avec Alt + Début pour le tir suivant.
 
 4. Vérifier la vitesse avant de comparer
-D2 reçoit la bougie, D3 le rouleau. Utilisez le conditionnement prévu pour
+En câblage classique, D2 reçoit la bougie et D3 le rouleau. Avec la carte
+ardyno, c’est l’inverse. Le logiciel affiche les bonnes broches. Utilisez le conditionnement prévu pour
 les capteurs du banc. Lancez la vérification guidée dans Dépannage.
 Contrôlez le diamètre du rouleau et le nombre d’impulsions par tour.
-Cinq tours à la main doivent donner cinq fois ce nombre sur D3.
+Cinq tours à la main doivent donner cinq fois ce nombre au rouleau.
 La vitesse en km/h vaut π × diamètre en mètres × tours par seconde × 3,6.
 Exemple de contrôle sur signal connu : 200 mm à 600 tr/min donnent
 22,62 km/h avec 10 impulsions/s pour un aimant ou 20 pour deux aimants.
@@ -49,6 +64,8 @@ Une interruption de plus de 2,5 s sépare deux blocs. Le logiciel ne calcule
 aucun tour à cheval sur la coupure.
 
 Déplacez les bords de la zone dorée puis utilisez Zoom sur la zone.
+Ces boutons servent aussi sous les 4 graphiques, et dans Comparaison >
+4 graphiques, où la découpe s’applique à tous les tirs cochés.
 Garder la zone en copie recalcule un extrait continu depuis les impulsions.
 Les impulsions originales restent disponibles. La zone d’analyse peut
 être mémorisée sur le tir d’origine. Les températures relevées aux deux

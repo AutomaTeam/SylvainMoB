@@ -8,7 +8,9 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QVBoxLayout,
                                QWidget)
 
+from ..ardyno import pin_text
 from ..diagnostics import AUTOTEST_COMMAND, AUTOTEST_STOP, Health, autotest_verdict, health_report
+from ..installation import Installation
 from ..processing import pulse_rate
 from ..protocol import LinkStats
 from . import theme
@@ -32,8 +34,6 @@ class DiagnosticsPage(QWidget):
         root.setSpacing(10)
         header, _, self.subtitle = page_header("Diagnostic", "Pour vérifier la chaîne de mesure avant un tir.")
         self.test_button = QPushButton("Lancer l'autotest")
-        self.test_button.setToolTip("Relier D5 à D2 et D6 à D3 avec deux fils : l'UNO se génère alors un signal "
-                                    "de 6000 tr/min et de 10 Hz.")
         self.test_button.clicked.connect(self.toggle_test)
         self.reset_button = QPushButton("Remettre les compteurs à zéro")
         self.reset_button.setProperty("kind", "ghost")
@@ -82,8 +82,14 @@ class DiagnosticsPage(QWidget):
         self.plot_r = Plot("Dernières impulsions", "Période (ms)", theme.SPEED)
         self.curve_r = self.plot_r.curve(theme.SPEED, 1.4, symbol="o", symbolSize=4, symbolPen=None,
                                          symbolBrush=theme.SPEED)
-        plots.addWidget(PlotCard("Période entre étincelles (D2)", self.plot_b), 1)
-        plots.addWidget(PlotCard("Période du rouleau (D3) : un trou ici est une impulsion perdue", self.plot_r), 1)
+        plot_b = PlotCard("Période entre étincelles (D2)", self.plot_b)
+        plot_r = PlotCard("Période du rouleau (D3) : un trou ici est une impulsion perdue", self.plot_r)
+        plots.addWidget(plot_b, 1)
+        plots.addWidget(plot_r, 1)
+        self.pin_labels = [(label, label.text()) for label in (self.card_b.label, self.card_r.label, plot_b.title,
+                                                               plot_r.title)]
+        ctx.config_changed.connect(self._refresh_pins)
+        self._refresh_pins()
         middle.addLayout(plots, 1)
 
         terminal_frame, terminal_layout = card("Terminal série")
@@ -123,6 +129,17 @@ class DiagnosticsPage(QWidget):
             self.command.clear()
 
     @property
+    def ardyno(self) -> bool:
+        return Installation.from_dict(self.ctx.cfg.installation).ardyno
+
+    def _refresh_pins(self) -> None:
+        ardyno = self.ardyno
+        for label, text in self.pin_labels:
+            label.setText(pin_text(text, ardyno))
+        self.test_button.setToolTip(pin_text("Relier D5 à D2 et D6 à D3 avec deux fils : l'UNO se génère alors un "
+                                             "signal de 6000 tr/min et de 10 Hz.", ardyno))
+
+    @property
     def autotest_running(self) -> bool:
         return self._test_started is not None
 
@@ -151,7 +168,7 @@ class DiagnosticsPage(QWidget):
         self.card_b.set(f"{stats.received_b:,}".replace(",", " "), f"{fr_number(rate_b, 0)} Hz")
         self.card_r.set(f"{stats.received_r:,}".replace(",", " "), f"{fr_number(rate_r, 1)} Hz")
         self.card_rejected.set(f"{stats.rejected_b + stats.rejected_r:,}".replace(",", " "),
-                               f"D2 : {stats.rejected_b}  ·  D3 : {stats.rejected_r}")
+                               f"Bougie : {stats.rejected_b}  ·  Rouleau : {stats.rejected_r}")
         lost = stats.lost_buffer + stats.lost_link
         self.card_lost.set(str(lost), f"Tampon : {stats.lost_buffer}  ·  USB : {stats.lost_link}",
                            theme.ERROR if lost else theme.OK)
@@ -164,9 +181,9 @@ class DiagnosticsPage(QWidget):
             items = health_report(stats, rate_b, rate_r, self.ctx.cfg, check_signals=not testing)
             if testing:
                 if time.monotonic() - self._test_started < 2.5:
-                    verdict = [Health("warn", "Autotest en cours...", "D5 doit être relié à D2, et D6 à D3.")]
+                    verdict = [Health("warn", "Autotest en cours...", pin_text("D5 doit être relié à D2, et D6 à D3.", self.ardyno))]
                 else:
-                    verdict = autotest_verdict(rate_b, rate_r)
+                    verdict = autotest_verdict(rate_b, rate_r, self.ardyno)
                 items = verdict + items
             # La surveillance du montage voit ce qu'un instantané ne voit pas (parasites, redémarrages...)
             alerts = [Health(a.issue.level, "Montage : " + a.issue.title, a.issue.detail)

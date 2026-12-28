@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import serial
 from serial.tools import list_ports
 
+from .ardyno import BOARDS, firmware_knows_ardyno
 from .config import Config
 from .engine_sensors import lambda_line
 from .installation import Installation
@@ -18,6 +19,10 @@ from .simulator import SimFaults, VirtualArduino, VirtualBench
 BAUD = 115200
 BOOT_TIMEOUT_S = 4.0  # l'UNO redémarre à l'ouverture du port (contrairement au Yún)
 ARDUINO_VIDS = {0x2341, 0x2A03, 0x1A86, 0x0403, 0x10C4}
+# Identifiants USB des cartes Arduino d'origine ; un clone à puce CH340 ou FTDI ne dit pas son modèle
+USB_BOARDS = {(0x2341, 0x0069): "R4M", (0x2341, 0x0369): "R4M", (0x2341, 0x1002): "R4W", (0x2341, 0x006D): "R4W",
+              (0x2341, 0x0043): "R3", (0x2341, 0x0001): "R3", (0x2A03, 0x0043): "R3", (0x2341, 0x0243): "R3"}
+WIRING_CODES = {"auto": "A", "ardyno": "1", "aucun": "0"}
 
 
 @dataclass
@@ -25,10 +30,15 @@ class PortInfo:
     device: str
     description: str
     is_arduino: bool
+    board: str = ""  # "R4M", "R4W", "R3", ou "" si le modèle est inconnu
 
     @property
     def label(self) -> str:
-        return f"{self.device} : {self.description}"
+        return f"{self.device} : {BOARDS.get(self.board, self.description)}"
+
+    @property
+    def is_r4(self) -> bool:
+        return self.board.startswith("R4")
 
 
 def available_ports() -> list[PortInfo]:
@@ -36,7 +46,7 @@ def available_ports() -> list[PortInfo]:
     for port in list_ports.comports():
         is_arduino = port.vid in ARDUINO_VIDS or "arduino" in (port.description or "").lower()
         description = (port.description or "port série").replace(f"({port.device})", "").strip()
-        ports.append(PortInfo(port.device, description, is_arduino))
+        ports.append(PortInfo(port.device, description, is_arduino, USB_BOARDS.get((port.vid, port.pid), "")))
     ports.sort(key=lambda p: (not p.is_arduino, p.device))
     return ports
 
@@ -69,6 +79,7 @@ class Link:
         self._write_lock = threading.Lock()
         self._last_blanking_sync = 0.0
         self._last_lambda_sync = 0.0
+        self._last_wiring_sync = 0.0
 
     @property
     def stats(self):
@@ -101,6 +112,7 @@ class Link:
                     self.warning = ("L'Arduino ne répond pas. Vérifiez le port choisi, et que le firmware est "
                                     "téléversé : la page Câblage permet de le faire en un clic.")
                 return
+        self.sync_wiring(cfg, force=True)
         self.apply_blanking(cfg)
         self.send("RST")
         self.sync_lambda(cfg, force=True)
@@ -146,6 +158,39 @@ class Link:
         self._last_lambda_sync = now
         self.send(f"SET LA {1 if wanted else 0}")
         return True
+
+    def sync_wiring(self, cfg: Config, force: bool = False) -> bool:
+        """Demande au firmware le câblage du plan : détection automatique, ardyno ou classique.
+
+        La R4 ne redémarre pas à l'ouverture du port et la R3 repart en automatique : la demande est refaite dès
+        que l'état annoncé ne correspond plus. Avant la version 2.4, le firmware ne connaît que le câblage classique."""
+        stats = self.stats
+        if not self.connected or self.simulated or not firmware_knows_ardyno(stats.firmware):
+            return False
+        shield = Installation.from_dict(cfg.installation).shield
+        if shield == "auto":
+            matches = stats.wiring_forced is False
+        else:
+            matches = stats.wiring_forced is True and stats.wiring == ("ARDYNO" if shield == "ardyno" else "CLASSIC")
+        now = time.monotonic()
+        if not force and (matches or now - self._last_wiring_sync < 2.0):
+            return False
+        self._last_wiring_sync = now
+        self.send(f"SET WI {WIRING_CODES[shield]}")
+        return True
+
+    def adopt_wiring(self, cfg: Config) -> bool | None:
+        """En automatique, note dans le plan la carte reconnue. Renvoie le nouvel état, None si rien ne change."""
+        stats = self.stats
+        if not self.connected or self.simulated or not stats.wiring or stats.wiring_forced:
+            return None
+        inst = Installation.from_dict(cfg.installation)
+        seen = stats.wiring == "ARDYNO"
+        if inst.shield != "auto" or inst.shield_seen == seen:
+            return None
+        inst.shield_seen = seen
+        cfg.installation = inst.to_dict()
+        return seen
 
     def connect_simulator(self, cfg: Config, faults: SimFaults | None = None) -> None:
         self.disconnect()

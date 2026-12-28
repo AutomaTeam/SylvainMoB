@@ -25,10 +25,11 @@ from PySide6.QtWidgets import (
 )
 
 from .. import FIRMWARE_VERSION
+from ..ardyno import pin_text
 from .. import config as config_module
 from ..commissioning import milestones, next_milestone
 from ..config import Config
-from ..diagnostics import firmware_is_outdated
+from ..diagnostics import ardyno_needs_firmware, firmware_is_outdated
 from ..link import available_ports
 from ..engine_sensors import LEAN_DANGER_AFR, STOICH_AFR, afr_from_volts, lambda_line, volts_from_sum
 from ..installation import Installation
@@ -176,12 +177,14 @@ class DashboardPage(QWidget):
 
         signals_frame, signals_layout = card("Capteurs")
         signals_frame.setFixedWidth(side_widget_width)
+        self.pin_labels: list[tuple[QLabel, str]] = []
         for name, attr_led, attr_rate, color in (("D2 Bougie", "led_b", "rate_b", theme.RPM),
                                                  ("D3 Rouleau", "led_r", "rate_r", theme.SPEED)):
             row = QHBoxLayout()
             led = Led(color)
             setattr(self, attr_led, led)
             label = QLabel(name)
+            self.pin_labels.append((label, name))
             rate = QLabel("0 Hz")
             rate.setFont(theme.num_font(10.5))
             rate.setStyleSheet(f"color: {theme.MUTED};")
@@ -313,6 +316,8 @@ class DashboardPage(QWidget):
         self.config_applied()
         ctx.config_changed.connect(self.config_applied)
         ctx.config_changed.connect(self.refresh_setup)
+        ctx.config_changed.connect(self._refresh_pins)
+        self._refresh_pins()
         ctx.library_changed.connect(self.refresh_setup)
         self.refresh_setup()
         ctx.link_changed.connect(self._after_link_change)
@@ -358,6 +363,11 @@ class DashboardPage(QWidget):
             f'<span style="color:{color}"><b>Montage : {html.escape(top.title)}</b>{more}<br>'
             f'<span style="color:{theme.MUTED}">{html.escape(top.detail)}</span></span>')
         self.health_banner.show()
+
+    def _refresh_pins(self) -> None:
+        ardyno = Installation.from_dict(self.ctx.cfg.installation).ardyno
+        for label, name in self.pin_labels:
+            label.setText(pin_text(name, ardyno))
 
     def refresh_ports(self) -> None:
         current = self.port_combo.currentData() or self.ctx.cfg.last_port
@@ -713,7 +723,7 @@ class DashboardPage(QWidget):
             return "Simulation · données fictives"
         firmware = link.stats.firmware
         if firmware:
-            return f"Arduino UNO connecté  ·  firmware {firmware}"
+            return f"{link.stats.board_label} connecté  ·  firmware {firmware}"
         return "Connexion : l'UNO redémarre..."
 
     def tick(self) -> None:
@@ -736,7 +746,9 @@ class DashboardPage(QWidget):
                        "revient pas, débranchez et rebranchez le câble USB de l'UNO.")
         if not message and link.connected and firmware_is_outdated(link.stats):
             message = (f"L'UNO contient le firmware {link.stats.firmware}, ce logiciel fournit la version "
-                       f"{FIRMWARE_VERSION} : téléversez-la depuis la page Câblage.")
+                       f"{FIRMWARE_VERSION} : téléversez-la depuis la page Câblage (R3) ou avec Arduino IDE (R4).")
+            if ardyno_needs_firmware(link.stats, Installation.from_dict(self.ctx.cfg.installation)):
+                message += " Sans elle, la carte ardyno donne un régime et une vitesse faux."
         if self.link_banner.label.text() != message:
             self.link_banner.label.setText(message)
             self.link_banner.setVisible(bool(message))

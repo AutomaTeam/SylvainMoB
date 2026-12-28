@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import html
+import logging
 from pathlib import Path
 
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QMenu,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QMenu,
                                QMessageBox, QPushButton, QScrollArea, QSlider, QStackedWidget, QTableWidget,
                                QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
@@ -16,14 +17,15 @@ from ..engine_sensors import LEAN_DANGER_AFR, RICH_AFR, afr_text, richness
 from ..processing import change_zone
 from ..setup_sheet import setup_summary
 from ..report import export_images, export_pdf
-from ..storage import (CSV_HEADER, crop_run, bench_changed, current_bench, export_xlsx, save_to_library, table_rows,
-                       write_csv)
+from ..storage import (CSV_HEADER, crop_run, bench_changed, current_bench, export_xlsx, load_run, save_to_library,
+                       table_rows, write_csv)
 from ..health import run_issues
 from ..installation import Installation, causes_for
 from ..tuning import ADVICE_LEVELS, TRANSMISSIONS, Advice, analyse_tuning, richness_note
 from . import theme
 from .context import AppContext
 from .setup_dialog import SetupDialog
+from .time_plots import TimePlots, TimeSeries
 from .widgets import Banner, Plot, PlotCard, StatCard, card, chip, fr_number, page_header
 
 SEVERITY = {"error": ("Erreur", theme.ERROR), "warn": ("Attention", theme.WARN), "info": ("Info", theme.MUTED)}
@@ -35,6 +37,13 @@ RICHNESS_TAB = 5
 
 def _span(color: str, text: str) -> str:
     return f'<span style="color:{color}">{text}</span>'
+
+
+class RunPicker(QComboBox):
+    """Menu des tirs enregistrés. La molette n'y fait rien : elle ouvrirait un autre tir par mégarde."""
+
+    def wheelEvent(self, event) -> None:
+        event.ignore()
 
 
 class AnalysisPage(QWidget):
@@ -60,6 +69,18 @@ class AnalysisPage(QWidget):
                                     "les valeurs absolues restent indicatives.")
         self.roller_chip.hide()
         header.addWidget(self.roller_chip)
+        self.run_picker = RunPicker()
+        self.run_picker.setPlaceholderText("Ouvrir un tir...")
+        self.run_picker.setToolTip("Ouvrir un tir enregistré. Les favoris sont en tête de liste.")
+        self.run_picker.setFixedWidth(250)
+        self.run_picker.setMaxVisibleItems(20)
+        self.run_picker.view().setMinimumWidth(420)
+        self.run_picker.activated.connect(self._pick_run)
+        header.addWidget(self.run_picker)
+        self.favorite_button = QPushButton("☆")
+        self.favorite_button.setFixedWidth(42)
+        self.favorite_button.clicked.connect(self.toggle_favorite)
+        header.addWidget(self.favorite_button)
         open_button = QPushButton("Relire un fichier...")
         open_button.setToolTip("Ouvrir un CSV ou un classeur Excel enregistré par le banc.")
         open_button.clicked.connect(self.open_file)
@@ -147,6 +168,7 @@ class AnalysisPage(QWidget):
         self.smooth_value.setFixedWidth(48)
         corner_layout.addWidget(self.smooth_value)
         self.tabs.setCornerWidget(corner)
+        layout.addWidget(self._build_tools())
 
         self._smooth_timer = QTimer(self)
         self._smooth_timer.setSingleShot(True)
@@ -161,6 +183,9 @@ class AnalysisPage(QWidget):
         ctx.run_opened.connect(self._save_timer.stop)
         ctx.run_opened.connect(self.show_current)
         ctx.config_changed.connect(self._update_recompute_banner)
+        ctx.library_changed.connect(self._fill_picker)
+        ctx.run_opened.connect(self._fill_picker)
+        self._fill_picker()
 
     # --- Construction des onglets ---------------------------------------------
 
@@ -203,19 +228,24 @@ class AnalysisPage(QWidget):
         self.curve_plot.hovered.connect(self._hover_curve)
         self.curve_card = PlotCard("Couple et puissance en fonction du régime moteur", self.curve_plot)
         layout.addWidget(self.curve_card, 1)
-        tools = QHBoxLayout()
+        return page
+
+    def _build_tools(self) -> QWidget:
+        """Zoom et découpe, sous les 2 graphiques comme sous les 4 graphiques."""
+        self.tools = QWidget()
+        tools = QHBoxLayout(self.tools)
+        tools.setContentsMargins(0, 0, 0, 0)
         tools.addWidget(QLabel("Molette pour zoomer · double-clic pour réinitialiser"))
         tools.addStretch()
         self.zoom = QPushButton("Zoom sur la zone")
-        self.zoom.clicked.connect(lambda: self.time_plot.setXRange(*self.zone_region.getRegion(), padding=0.02))
+        self.zoom.clicked.connect(self._zoom_on_zone)
         self.crop = QPushButton("Garder la zone en copie")
         self.crop.setToolTip("Déplacez les deux bords de la zone dorée puis conservez les impulsions sélectionnées.")
         self.crop.clicked.connect(self.crop_selected)
         self.overlay = QPushButton("Superposer…")
         for button in (self.zoom, self.crop, self.overlay):
             tools.addWidget(button)
-        layout.addLayout(tools)
-        return page
+        return self.tools
 
     def _build_four_graphs(self) -> QWidget:
         page = QWidget()
@@ -234,22 +264,12 @@ class AnalysisPage(QWidget):
         header.addWidget(self.four_readout)
         frame_layout.addLayout(header)
 
-        self.four_plots: list[Plot] = []
-        self.four_curves = []
-        specs = (("Vitesse (km/h)", theme.SPEED), ("Régime (tr/min)", theme.RPM),
-                 ("Couple (N·m)", theme.TORQUE), ("Puissance (ch)", theme.POWER))
-        for index, (label, color) in enumerate(specs):
-            plot = Plot("Temps (s)" if index == 3 else "", label, color)
-            plot.hovered.connect(self._hover_four)
-            plot.left.connect(self._leave_four)
-            if index:
-                plot.setXLink(self.four_plots[0])
-            if index < 3:
-                plot.getPlotItem().getAxis("bottom").setStyle(showValues=False)
-                plot.getPlotItem().getAxis("bottom").setHeight(8)
-            self.four_curves.append(plot.curve(color, 1.8))
-            self.four_plots.append(plot)
-            frame_layout.addWidget(plot, 1)
+        self.four = TimePlots(zone_tip="Zone de tir : faites glisser ses bords pour choisir la phase analysée.")
+        self.four.hovered.connect(self._hover_four)
+        # Passe par la zone des 2 graphiques, qui recalcule le tir
+        self.four.zone_changed.connect(lambda low, high: self.zone_region.setRegion((low, high)))
+        self.four_plots = self.four.plots
+        frame_layout.addWidget(self.four, 1)
         layout.addWidget(frame, 1)
         return page
 
@@ -469,11 +489,8 @@ class AnalysisPage(QWidget):
         self.time_plot.getPlotItem().getViewBox().setYRange(0, max(float(r.rpm.max()) * 1.08, 1000), padding=0)
         self.time_plot.fit_y2_from_zero(max(float(r.speed_kmh.max()), 1.0))
 
-        for values, curve, plot in zip((r.speed_kmh, r.rpm, r.torque_engine, r.power_ch),
-                                       self.four_curves, self.four_plots):
-            curve.setData(r.t, values)
-            plot.getPlotItem().getViewBox().setYRange(0, max(float(values.max()) * 1.1, 0.1), padding=0)
-        self.four_plots[0].getPlotItem().getViewBox().setXRange(float(r.t[0]), float(r.t[-1]), padding=0.01)
+        self.four.set_runs([TimeSeries(r)])
+        self.four.set_zone(r.zone)
 
         for plot, line in self._anomaly_lines:
             plot.getPlotItem().removeItem(line)
@@ -564,6 +581,7 @@ class AnalysisPage(QWidget):
     # --- Interactions ---------------------------------------------------------
 
     def _tab_changed(self, index: int) -> None:
+        self.tools.setVisible(index <= 1)
         if index == 3:
             self._fill_data()
         elif index == ADVICE_TAB and not self._advice_filled:
@@ -638,6 +656,71 @@ class AnalysisPage(QWidget):
     def _toggle_raw(self, shown: bool) -> None:
         self.raw_rpm_points.setVisible(shown)
         self.raw_speed_points.setVisible(shown)
+        self.four.set_raw_visible(shown)
+
+    def _zoom_on_zone(self) -> None:
+        low, high = self.zone_region.getRegion()
+        self.time_plot.setXRange(low, high, padding=0.02)
+        self.four.zoom(low, high)
+
+    def _fill_picker(self) -> None:
+        """Les tirs enregistrés, favoris d'abord, puis du plus récent au plus ancien."""
+        runs = self.ctx.library_runs()
+        favorites = [run for run in runs if run.favorite]
+        others = [run for run in runs if not run.favorite]
+        picker = self.run_picker
+        picker.blockSignals(True)
+        picker.clear()
+        for run in favorites + others:
+            if favorites and others and run is others[0]:
+                picker.insertSeparator(picker.count())
+            text = f"{'★ ' if run.favorite else ''}{run.name.replace('tir_dyno_', '')}"
+            text += f"  ·  {fr_number(run.summary.get('peak_power', 0), 2)} ch"
+            if run.simulated:
+                text += "  (simulé)"
+            if run.notes:
+                text += f"  ·  {run.notes[:30]}"
+            picker.addItem(text, str(run.path))
+            picker.setItemData(picker.count() - 1, f"{run.date}  {run.notes}".strip(), Qt.ItemDataRole.ToolTipRole)
+        current = self.ctx.run
+        saved = current is not None and current.path is not None
+        picker.setCurrentIndex(picker.findData(str(current.path)) if saved else -1)
+        picker.setEnabled(bool(runs))
+        picker.blockSignals(False)
+        favorite = saved and current.favorite
+        self.favorite_button.setText("★" if favorite else "☆")
+        self.favorite_button.setStyleSheet(f"color: {theme.BRASS}; font-size: 13pt; padding: 0;" if favorite
+                                           else "font-size: 13pt; padding: 0;")
+        self.favorite_button.setToolTip("Retirer des favoris" if favorite else "Mettre ce tir en favori")
+        self.favorite_button.setEnabled(saved)
+
+    def _pick_run(self, index: int) -> None:
+        path = self.run_picker.itemData(index)
+        run = self.ctx.run
+        if not path or (run is not None and str(run.path) == path):
+            return
+        # Une zone ou un lissage tout juste modifié doit être enregistré avant de changer de tir
+        if self._smooth_timer.isActive():
+            self._smooth_timer.stop()
+            self._apply_smoothing()
+        if self._save_timer.isActive():
+            self._save_timer.stop()
+            self._save_run()
+        try:
+            self.ctx.open_run(load_run(Path(path)))
+        except Exception as exc:
+            logging.exception("Tir %s illisible", path)
+            QMessageBox.warning(self, "Tir illisible", f"Ce tir n'a pas pu être recalculé.\n\n{exc}")
+            self._fill_picker()
+
+    def toggle_favorite(self) -> None:
+        run = self.ctx.run
+        if run is None or run.path is None:
+            return
+        try:
+            self.ctx.set_favorite(run.path, not run.favorite)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Favori non enregistré", str(exc))
 
     def crop_selected(self) -> None:
         run = self.ctx.run
@@ -661,6 +744,7 @@ class AnalysisPage(QWidget):
         if self.ctx.result is None or self._loading:
             return
         change_zone(self.ctx.result, self.zone_region.getRegion(), self._run_config())
+        self.four.set_zone(self.ctx.result.zone)
         self._draw_richness()
         self._draw_curve()
         self._draw_cards()
@@ -739,18 +823,12 @@ class AnalysisPage(QWidget):
         r = self.ctx.result
         if r is None:
             return
-        for plot in self.four_plots:
-            plot.show_cursor(x)
         self.four_readout.setText(
             f"{fr_number(x, 2)} s &nbsp; "
             f"{_span(theme.SPEED, fr_number(self._value_at(x, r.t, r.speed_kmh), 1) + ' km/h')} &nbsp; "
             f"{_span(theme.RPM, fr_number(self._value_at(x, r.t, r.rpm), 0) + ' tr/min')} &nbsp; "
             f"{_span(theme.TORQUE, fr_number(self._value_at(x, r.t, r.torque_engine), 2) + ' N·m')} &nbsp; "
             f"{_span(theme.POWER, fr_number(self._value_at(x, r.t, r.power_ch), 2) + ' ch')}")
-
-    def _leave_four(self) -> None:
-        for plot in self.four_plots:
-            plot.cursor.hide()
 
     def _jump_to_anomaly(self, row: int, _column: int) -> None:
         item = self.anomaly_table.item(row, 0)

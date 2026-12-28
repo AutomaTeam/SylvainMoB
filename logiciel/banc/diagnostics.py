@@ -4,7 +4,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from . import FIRMWARE_VERSION
+from .ardyno import firmware_knows_ardyno, pin_text
 from .config import Config
+from .installation import Installation
 from .protocol import LinkStats
 
 # Fréquences envoyées par la commande d'autotest du logiciel
@@ -30,8 +32,22 @@ def firmware_is_outdated(stats: LinkStats) -> bool:
     return bool(stats.firmware) and stats.firmware not in (FIRMWARE_VERSION, "simulateur")
 
 
-def autotest_verdict(rate_b: float, rate_r: float) -> list[Health]:
-    """Résultat de l'autotest : D5 doit arriver sur D2 et D6 sur D3."""
+def _for_wiring(report: list[Health], ardyno: bool) -> list[Health]:
+    return [Health(h.level, pin_text(h.title, ardyno), pin_text(h.detail, ardyno)) for h in report]
+
+
+def ardyno_needs_firmware(stats: LinkStats, inst: Installation) -> bool:
+    """Le plan annonce l'ardyno, mais le firmware connecté attend encore le câblage classique."""
+    return (inst.ardyno and bool(stats.firmware) and stats.firmware != "simulateur"
+            and not firmware_knows_ardyno(stats.firmware))
+
+
+def autotest_verdict(rate_b: float, rate_r: float, ardyno: bool = False) -> list[Health]:
+    """Résultat de l'autotest : D5 doit arriver sur l'entrée bougie et D6 sur l'entrée rouleau."""
+    return _for_wiring(_autotest_verdict(rate_b, rate_r), ardyno)
+
+
+def _autotest_verdict(rate_b: float, rate_r: float) -> list[Health]:
     b_ok = abs(rate_b - AUTOTEST_HZ_B) <= 5.0
     r_ok = abs(rate_r - AUTOTEST_HZ_R) <= 1.0
     if b_ok and r_ok:
@@ -53,6 +69,28 @@ def autotest_verdict(rate_b: float, rate_r: float) -> list[Health]:
 def health_report(stats: LinkStats, rate_b: float, rate_r: float, cfg: Config,
                   check_signals: bool = True) -> list[Health]:
     """rate_b et rate_r : impulsions par seconde mesurées sur les dernières secondes."""
+    inst = Installation.from_dict(cfg.installation)
+    report = _for_wiring(_health_report(stats, rate_b, rate_r, cfg, check_signals, inst.ardyno), inst.ardyno)
+    if ardyno_needs_firmware(stats, inst):
+        report.insert(0, Health("error", f"Firmware {stats.firmware} : il ne connaît pas la carte ardyno",
+                                "Régime et vitesse y arrivent sur les entrées échangées. Téléversez la version "
+                                f"{FIRMWARE_VERSION} (page Câblage)."))
+    if stats.board:
+        if stats.wiring_forced:
+            detail = "Câblage imposé par le plan de montage (page Câblage)."
+        elif stats.wiring == "ARDYNO" and stats.wiring_evidence < 2:
+            detail = ("Reconnue à D3, tenue à 0 V par la carte. Si vous n'avez pas d'ardyno, éloignez l'aimant du "
+                      "capteur ou choisissez le câblage classique page Câblage.")
+        elif stats.wiring == "ARDYNO":
+            detail = "Reconnue automatiquement."
+        else:
+            detail = "Aucune carte ardyno reconnue : câblage classique."
+        report.insert(0, Health("ok", stats.board_label, detail))
+    return report
+
+
+def _health_report(stats: LinkStats, rate_b: float, rate_r: float, cfg: Config, check_signals: bool,
+                   ardyno: bool) -> list[Health]:
     report: list[Health] = []
 
     if firmware_is_outdated(stats):
@@ -71,7 +109,9 @@ def health_report(stats: LinkStats, rate_b: float, rate_r: float, cfg: Config,
         report.append(Health("ok", f"Signal bougie présent sur D2 : {rate_b:.0f} Hz, soit {rpm:.0f} tr/min"))
     else:
         report.append(Health("warn", "Aucun signal bougie sur D2",
-                             "Moteur à l'arrêt ? Sinon, vérifier la pince, le 2N2222 et le PC817."))
+                             "Moteur à l'arrêt ? Sinon, vérifier "
+                             + ("la pince et le bornier Cap Engine RPM." if ardyno else
+                                "la pince, le 2N2222 et le PC817.")))
 
     if not check_signals:
         pass
@@ -81,14 +121,16 @@ def health_report(stats: LinkStats, rate_b: float, rate_r: float, cfg: Config,
                              .replace(".", ",")))
     else:
         report.append(Health("warn", "Aucun signal rouleau sur D3",
-                             "Rouleau à l'arrêt ? Sinon, vérifier l'alimentation 12 V du capteur et la "
-                             "distance à l'aimant (quelques mm)."))
+                             "Rouleau à l'arrêt ? Sinon, vérifier "
+                             + ("le bornier Roller RPM" if ardyno else "l'alimentation 12 V du capteur")
+                             + " et la distance à l'aimant (quelques mm)."))
 
     ratio_r = _rejection_ratio(stats.rejected_r, stats.sent_r)
     if check_signals and rate_b == 0 and rate_r > 60:
         report.append(Health("error", "Les fils D2 et D3 semblent inversés",
-                             "Signal rapide sur D3 et rien sur D2. Le schéma page 3 du PDF indique la pin 3 "
-                             "pour la bougie : il faut la D2."))
+                             "Signal rapide sur D3 et rien sur D2 : la bougie doit arriver sur D2, le rouleau sur D3."
+                             + ("" if firmware_knows_ardyno(stats.firmware) or stats.firmware == "simulateur" else
+                                f" Avec une carte ardyno, téléversez le firmware {FIRMWARE_VERSION}, qui la reconnaît.")))
     elif ratio_r > 0.3:
         report.append(Health("warn", f"{ratio_r * 100:.0f} % des fronts rejetés sur D3",
                              "Parasites d'allumage probables : blinder le câble du capteur et l'éloigner "

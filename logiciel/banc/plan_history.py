@@ -9,6 +9,7 @@ from .config import Config
 from .installation import (
     AIR_SENSORS,
     AIR_VCC,
+    ARDYNO_INPUTS,
     CABLES,
     ENGINES,
     LAMBDA_SENSORS,
@@ -16,6 +17,7 @@ from .installation import (
     PULLUP_TARGETS,
     ROLLER_SENSORS,
     ROLLER_SUPPLIES,
+    SHIELDS,
     SPARK_PICKUPS,
     SPARK_SUPPLIES,
     Installation,
@@ -32,6 +34,7 @@ ENGINE_SENSOR_KEYS = ("engine_temp_sensor", "lambda_sensor", "lambda_v_low", "la
 MERGE_WITHIN_S = 1.5  # les crans successifs d'un même champ ne font qu'une étape d'annulation
 
 LABELS = {
+    "shield": "Carte utilisée", "shield_seen": "Carte ardyno détectée", "ardyno_input": "Capteur moteur de l'ardyno",
     "spark_pickup": "Capteur d'allumage", "spark_pin": "Fil bougie relié à", "opto_used": "PC817",
     "opto_pinout_pdf": "Broches du PC817 selon le PDF", "r1_ohm": "R1", "r3_ohm": "R3", "zener_v": "Zener",
     "r2_ohm": "R2", "r4_ohm": "R4", "spark_supply": "Alimentation de l'étage bougie",
@@ -52,6 +55,7 @@ LABELS = {
     "blanking_bougie_us": "Anti-rebond bougie", "blanking_rouleau_us": "Anti-rebond rouleau",
 }
 CHOICES = {
+    "shield": SHIELDS, "ardyno_input": ARDYNO_INPUTS,
     "spark_pickup": SPARK_PICKUPS, "spark_supply": SPARK_SUPPLIES, "roller_supply": ROLLER_SUPPLIES,
     "pullup_to": PULLUP_TARGETS, "roller_cable": CABLES, "air_sensor": AIR_SENSORS, "air_vcc": AIR_VCC,
     "engine_temp_sensor": TEMP_SENSORS, "lambda_sensor": {k: v.split(" :")[0] for k, v in LAMBDA_SENSORS.items()},

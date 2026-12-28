@@ -40,6 +40,7 @@ class LibraryPage(QWidget):
         self.source.addItem("Tous les tirs", None)
         self.source.addItem("Tirs réels", False)
         self.source.addItem("Tirs simulés", True)
+        self.source.addItem("★ Favoris", "favoris")
         self.source.currentIndexChanged.connect(self._fill)
         header.addWidget(self.source)
         self.search.textChanged.connect(self._fill)
@@ -92,9 +93,12 @@ class LibraryPage(QWidget):
         self.notes_button.clicked.connect(self.edit_sheet)
         self.rename_button = QPushButton("Renommer")
         self.rename_button.clicked.connect(self.rename_selected)
+        self.favorite_button = QPushButton("☆ Favori")
+        self.favorite_button.clicked.connect(self.toggle_favorites)
         self.delete_button = QPushButton("Supprimer")
         self.delete_button.clicked.connect(self.delete_selected)
-        for button in (self.open_button, self.rename_button, self.compare_button, self.notes_button):
+        for button in (self.open_button, self.rename_button, self.compare_button, self.notes_button,
+                       self.favorite_button):
             actions.addWidget(button)
         actions.addStretch(1)
         actions.addWidget(self.delete_button)
@@ -123,7 +127,7 @@ class LibraryPage(QWidget):
         query = self.search.text().strip().casefold()
         source = self.source.currentData()
         shown = [(r, sheet) for r, sheet in self._index
-                 if (source is None or r.simulated == source)
+                 if (source is None or (r.favorite if source == "favoris" else r.simulated == source))
                  and (not query or query in " ".join((r.name, r.date, sheet, r.notes, r.summary.get("quality", ""))).casefold())]
         self.subtitle.setText(f"{len(shown)} / {len(self.runs)} tirs")
         # Une ligne filtrée peut changer de tir. Ne jamais reporter la sélection.
@@ -131,7 +135,7 @@ class LibraryPage(QWidget):
         self.table.setRowCount(len(shown))
         for row, (run, sheet) in enumerate(shown):
             summary = run.summary
-            name = run.name.replace("tir_dyno_", "") + ("  (simulé)" if run.simulated else "")
+            name = ("★ " if run.favorite else "") + run.name.replace("tir_dyno_", "") + ("  (simulé)" if run.simulated else "")
             values = [name, run.date,
                       f"{fr_number(summary.get('peak_power', 0), 2)} ch",
                       f"{fr_number(summary.get('peak_torque', 0), 2)} N·m",
@@ -172,6 +176,20 @@ class LibraryPage(QWidget):
         self.notes_button.setEnabled(count == 1)
         self.compare_button.setEnabled(count >= 1)
         self.delete_button.setEnabled(count >= 1)
+        self.favorite_button.setEnabled(count >= 1)
+        self.favorite_button.setText("★ Retirer des favoris" if count and self._all_favorites() else "☆ Favori")
+
+    def _all_favorites(self) -> bool:
+        paths = set(self._selected_paths())
+        return all(run.favorite for run in self.runs if str(run.path) in paths)
+
+    def toggle_favorites(self) -> None:
+        paths, favorite = self._selected_paths(), not self._all_favorites()
+        try:
+            for path in paths:
+                self.ctx.set_favorite(path, favorite)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Favori non enregistré", str(exc))
 
     def open_selected(self) -> None:
         paths = self._selected_paths()

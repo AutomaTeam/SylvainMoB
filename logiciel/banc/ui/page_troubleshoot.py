@@ -43,6 +43,7 @@ from ..troubleshoot import (
     evaluate,
     evaluate_link,
     evaluate_plan,
+    trees_for,
     instruction_text,
     node_text,
 )
@@ -62,7 +63,7 @@ SIM_FAULTS: dict[str, tuple[str, SimFaults]] = {
     "aimant": ("Aimant mal vu : impulsions manquées", SimFaults(missed_roller=0.35)),
     "rouleau_muet": ("Capteur rouleau muet", SimFaults(missed_roller=1.0)),
     "bougie_muette": ("Aucun signal bougie", SimFaults(misfire=1.0)),
-    "secteur": ("Ronflement 50 Hz sur D3 (masse débranchée)", SimFaults(hum_r_hz=50.0)),
+    "secteur": ("Ronflement 50 Hz sur le rouleau (masse débranchée)", SimFaults(hum_r_hz=50.0)),
     "resets": ("Redémarrages de l'UNO, moteur tournant", SimFaults(resets_per_min=20.0)),
 }
 REV_SCRIPT = [(0.3, 0.0), (2.5, 0.9), (1.5, 0.0), (2.5, 1.0), (3.0, 0.0)]
@@ -478,8 +479,9 @@ class TroubleshootPage(QWidget):
         rpm = rate_b * 60.0 / max(cfg.sparks_per_rev, 0.1)
         speed = rate_r / max(cfg.pulses_per_rev, 1) * math.pi * cfg.roller_diameter_mm / 1000.0 * 3.6
         stats = link.stats
-        parts = [f'<span style="color:{theme.RPM}">D2</span> {rate_b:.0f} Hz · {rpm:.0f} tr/min',
-                 f'<span style="color:{theme.SPEED}">D3</span> {rate_r:.1f} Hz · {speed:.1f} km/h'.replace(".", ","),
+        spark, roller = ("D3", "D2") if self.inst.ardyno else ("D2", "D3")
+        parts = [f'<span style="color:{theme.RPM}">{spark}</span> {rate_b:.0f} Hz · {rpm:.0f} tr/min',
+                 f'<span style="color:{theme.SPEED}">{roller}</span> {rate_r:.1f} Hz · {speed:.1f} km/h'.replace(".", ","),
                  f"rejetés {stats.rejected_b} / {stats.rejected_r}",
                  f'<span style="color:{theme.ERROR if stats.resets else theme.MUTED}">redémarrages {stats.resets}</span>']
         return "&nbsp;&nbsp;·&nbsp;&nbsp;".join(parts)
@@ -580,7 +582,8 @@ class TroubleshootPage(QWidget):
             return
         link = self.ctx.link
         if step.key == "link":
-            self._store_result(evaluate_link(link.connected, link.simulated, link.stats, link.warning))
+            self._store_result(evaluate_link(link.connected, link.simulated, link.stats, link.warning,
+                                             self.inst))
             return
         if not link.connected:
             self._store_result(StepResult("error", "Arduino non connecté", [Issue(
@@ -759,7 +762,7 @@ class TroubleshootPage(QWidget):
         self.cancel_measure()
         self.tree_key = key
         self.history = []
-        self._show_node(TREES[key].start)
+        self._show_node(trees_for(self.inst)[key].start)
         self.stack.setCurrentIndex(TREE)
         self._refresh_step_buttons()
 
@@ -767,7 +770,7 @@ class TroubleshootPage(QWidget):
         self.history.append((self.tree_key, self.node_key))
         if target.startswith("arbre:"):
             self.tree_key = target[6:]
-            target = TREES[self.tree_key].start
+            target = trees_for(self.inst)[self.tree_key].start
         self._show_node(target)
 
     def tree_back(self) -> None:
@@ -777,7 +780,7 @@ class TroubleshootPage(QWidget):
 
     def _show_node(self, key: str) -> None:
         self.node_key = key
-        tree = TREES[self.tree_key]
+        tree = trees_for(self.inst)[self.tree_key]
         node = tree.nodes[key]
         inst, cfg = self.inst, self.ctx.cfg
         self.tree_title.setText(tree.title)
@@ -806,7 +809,10 @@ class TroubleshootPage(QWidget):
     def _update_hint(self) -> None:
         if self.stack.currentIndex() != TREE or not self.tree_key:
             return
-        node = TREES[self.tree_key].nodes[self.node_key]
+        node = trees_for(self.inst)[self.tree_key].nodes.get(self.node_key)
+        if node is None:  # la carte reconnue entre-temps a changé les questions
+            self.open_tree(self.tree_key)
+            return
         link = self.ctx.link
         if node.hint == "connected":
             text = (_rich("Mesuré : l'Arduino est connecté", theme.OK) if link.connected
@@ -817,10 +823,11 @@ class TroubleshootPage(QWidget):
             else:
                 rate_b, rate_r = self._rates()
                 stats = link.stats
+                spark, roller = ("D3", "D2") if self.inst.ardyno else ("D2", "D3")
                 if node.hint == "d2":
-                    text = f"En direct : D2 reçoit {rate_b:.0f} Hz, {stats.received_b} impulsions au total"
+                    text = f"En direct : {spark} reçoit {rate_b:.0f} Hz, {stats.received_b} impulsions au total"
                 else:
-                    text = f"En direct : D3 reçoit {rate_r:.1f} Hz, {stats.received_r} impulsions au total".replace(
+                    text = f"En direct : {roller} reçoit {rate_r:.1f} Hz, {stats.received_r} impulsions au total".replace(
                         ".", ",", 1)
         else:
             text = ""

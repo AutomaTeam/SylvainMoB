@@ -10,6 +10,8 @@ le firmware horodate les impulsions, le PC calcule et affiche tout.
 Sur **UNO R4 Minima**, ouvrir le croquis `firmware/BancPuissance_UNO/BancPuissance_UNO.ino`
 dans Arduino IDE et choisir la carte UNO R4 Minima. Le téléversement intégré est réservé à la R3.
 Le bouton USB programmable envoie **F8**. La R4 accepte aussi un poussoir entre D4 et GND.
+La **carte ardyno** (2STROKESTUFFING), enfichée sur la R3 ou la R4, est reconnue par le firmware 2.4 : voir
+[Carte ardyno](#carte-ardyno).
 Dans Analyse, délimitez la montée en vitesse puis choisissez **Garder la zone en copie**.
 Les tirs affichés peuvent être renommés et recherchés par qualité dans l’historique.
 
@@ -192,7 +194,26 @@ chaque essai : un deux-temps trop pauvre peut serrer. Une fiche oubliée se corr
 - le journal `%APPDATA%\BancPuissance\erreurs.log` ;
 - une capture de la page **Diagnostic**, et une photo du montage bougie.
 
-## Capteurs moteur (facultatifs, firmware 2.3)
+## Carte ardyno
+
+Enfichée sur l'UNO, elle remplace l'étage bougie (2N2222, PC817) et le pont diviseur du rouleau.
+
+| Bornier | Broche | Signal |
+|---|---|---|
+| Roller RPM (+, S, −) | **D2** | Capteur Hall NPN, rappel de 1 kΩ au 5 V sur la carte : front descendant au passage de l'aimant |
+| Cap Engine RPM (S, −) ou Hall Engine RPM (S, +, −) | **D3** | Sortie d'un 555 : 0 V au repos, créneau d'environ 2 ms à chaque étincelle, daté au front montant |
+
+Les entrées sont **inversées par rapport au câblage classique** : il faut le **firmware 2.4**. À la connexion, il lit
+D3, que la carte tient à 0 V, choisit les entrées et annonce la carte (`#HW,R4M,ARDYNO,AUTO,1`). Le plan, le schéma,
+le diagnostic et le dépannage suivent. Page **Câblage**, onglet *Carte*, on peut imposer le choix.
+
+- Un aimant arrêté devant le capteur d'un câblage classique ressemble à une ardyno : le firmware se corrige dès que
+  D3 reste haute plus de 50 ms.
+- Un capteur Hall moteur arrêté sur son aimant peut masquer l'ardyno : dans ce cas, imposer *Carte ardyno*.
+- Brochage relevé sur le [schéma publié de la carte](https://ardyno.weebly.com/uploads/1/1/6/1/116179897/ardyno3-schematic-schem_orig.jpg).
+  Une autre révision peut différer : contrôler avec la vérification guidée.
+
+## Capteurs moteur (facultatifs, firmware 2.3 et suivants)
 
 À déclarer page **Câblage**, onglet *Moteur* : le schéma montre alors leurs broches, et le logiciel active la
 mesure tout seul. Ils s'affichent sur le **Tableau de bord** (lignes *Moteur* et *Richesse*) et le grand affichage,
@@ -210,7 +231,7 @@ ou *Autre*, avec deux points à saisir. Les mesures brutes de A0 sont gardées d
 puis recalculer le tir corrige ses richesses. Une tension hors de la droite (sonde en chauffe, fil débranché) est
 écartée.
 
-## Corrections à apporter au montage du PDF
+## Corrections à apporter au montage du PDF (câblage classique, sans ardyno)
 
 | Point | Dans le PDF | À faire | Pourquoi |
 |---|---|---|---|
@@ -231,8 +252,9 @@ La liaison à 115 200 bauds laisse de la marge : environ 960 lignes par seconde,
 - **Tableau de bord** : cadrans en direct, historique des 30 dernières secondes, tir manuel ou automatique, bips,
   grand affichage.
 - **Analyse** : les 2 graphiques et les 4 graphiques du PDF, zone de tir déplaçable à la souris, lissage réglable,
-  anomalies datées, note de qualité de la mesure.
-- **Comparaison** : superpose plusieurs tirs, chiffre les gains, trace la courbe moyenne et mesure la répétabilité.
+  anomalies datées, note de qualité de la mesure. Menu déroulant pour ouvrir un tir enregistré, favoris (★) en tête.
+- **Comparaison** : superpose plusieurs tirs, en puissance et couple ou sur les 4 graphiques en fonction du temps, avec
+  points bruts, lissage commun et découpe de tous les tirs cochés. Chiffre les gains, trace la courbe moyenne et mesure la répétabilité.
   Regroupe les tirs par fiche réglage et dit si un changement a vraiment payé. Prévient si les tirs n'ont pas le même
   rouleau.
 - **Journal de réglage** : les réglages d'une séance dans l'ordre, le meilleur, et l'essai suivant à faire.
@@ -289,6 +311,10 @@ Compilation Arduino CLI sur UNO R4 Minima et UNO R3. Les 300 tests Python, le pa
 de simulation, le parcours ciblé `tests/ui_tirs_v3.py` et l’autotest du programme Windows
 ont réussi. La vitesse est vérifiée sur des fréquences connues avec un, deux et quatre aimants,
 y compris aux bords du signal. Aucun essai physique sur la R4 ou sur le banc.
+
+Ajout de la carte ardyno (firmware 2.4) : compilé avec PlatformIO pour R4 Minima et R3, 45 contrôles réussis dans
+l'émulateur simavr de la R3, ardyno simulée comprise, 340 tests Python et le parcours `tests/ui_ardyno.py`. La R4 est
+seulement compilée ; la vraie carte reste à essayer.
 
 ## Vérifications historiques de la version 2.8
 

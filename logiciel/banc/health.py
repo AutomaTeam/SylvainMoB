@@ -16,7 +16,7 @@ from .config import Config
 from .diagnostics import AUTOTEST_HZ_B, AUTOTEST_HZ_R
 from .installation import Installation, period_stats, spark_coincidence
 from .protocol import EventStore, LinkStats
-from .troubleshoot import Counters, Issue, Measurement, at_ceiling, cut_by_blanking
+from .troubleshoot import Counters, Issue, Measurement, at_ceiling, cut_by_blanking, issues_for_wiring
 
 WINDOW_S = 4.0  # durée d'une fenêtre d'analyse
 HITS_NEEDED = 2  # une alerte doit se retrouver dans 2 des 3 dernières fenêtres
@@ -167,6 +167,11 @@ def bench_state(m: Measurement) -> str:
 
 
 def live_issues(m: Measurement, inst: Installation, cfg: Config) -> list[Issue]:
+    """Ce qui ne va pas dans une fenêtre de mesure, avec les broches du câblage en place."""
+    return issues_for_wiring(_live_issues(m, inst, cfg), inst)
+
+
+def _live_issues(m: Measurement, inst: Installation, cfg: Config) -> list[Issue]:
     """Ce qui ne va pas dans une fenêtre de mesure prise en fonctionnement normal."""
     issues: list[Issue] = []
     state = bench_state(m)

@@ -6,15 +6,18 @@ prévoit. Chaque écart est relié à ses causes probables, classées d'après l
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
 from . import FIRMWARE_VERSION
+from . import ardyno as shield_data
+from .ardyno import pin_text
 from .config import Config
 from .diagnostics import (
     AUTOTEST_HZ_B,
     AUTOTEST_HZ_R,
+    ardyno_needs_firmware,
     autotest_verdict,
     firmware_is_outdated,
 )
@@ -199,7 +202,18 @@ def step_by_key(key: str) -> Step:
 
 
 def instruction_text(step: Step, inst: Installation, cfg: Config) -> str:
-    return step.instruction.format(**expected_values(inst, cfg))
+    text = step.instruction
+    if inst.ardyno:
+        text = shield_data.STEP_TEXTS.get(step.key) or pin_text(text, True)
+    return text.format(**expected_values(inst, cfg))
+
+
+def issues_for_wiring(issues: list[Issue], inst: Installation) -> list[Issue]:
+    """Les textes sont écrits pour le câblage classique : l'ardyno échange D2 et D3 et n'a pas de R1 à régler."""
+    if not inst.ardyno:
+        return issues
+    return [replace(i, title=pin_text(i.title, True), detail=pin_text(i.detail, True).replace(" (R1 plus forte)", ""))
+            for i in issues]
 
 
 def evaluate_plan(inst: Installation, cfg: Config) -> StepResult:
@@ -215,7 +229,8 @@ def evaluate_plan(inst: Installation, cfg: Config) -> StepResult:
     return StepResult("ok", "Plan de montage sans erreur", issues)
 
 
-def evaluate_link(connected: bool, simulated: bool, stats: LinkStats, warning: str = "") -> StepResult:
+def evaluate_link(connected: bool, simulated: bool, stats: LinkStats, warning: str = "",
+                  inst: Installation | None = None) -> StepResult:
     if not connected:
         return StepResult("error", "Arduino non connecté", [Issue(
             "error", "Arduino non connecté",
@@ -227,11 +242,16 @@ def evaluate_link(connected: bool, simulated: bool, stats: LinkStats, warning: s
         return StepResult("warn", "Firmware pas encore identifié", [Issue(
             "warn", "Firmware pas encore identifié", "L'UNO redémarre à l'ouverture du port : patienter 2 secondes "
             "puis recommencer l'étape.")])
+    if inst is not None and ardyno_needs_firmware(stats, inst):
+        title = f"Firmware {stats.firmware} : il ne connaît pas la carte ardyno"
+        return StepResult("error", title, [Issue(
+            "error", title, f"Téléverser la version {FIRMWARE_VERSION} depuis la page Câblage : régime et vitesse "
+            "arrivent sinon sur les entrées échangées.")])
     if firmware_is_outdated(stats):
         return StepResult("warn", f"Firmware {stats.firmware} : ce logiciel fournit la {FIRMWARE_VERSION}", [Issue(
             "warn", f"Firmware {stats.firmware} : ce logiciel fournit la {FIRMWARE_VERSION}",
             "Le téléverser depuis la page Câblage.")])
-    return StepResult("ok", "Simulateur connecté" if simulated else f"UNO connecté, firmware {stats.firmware}")
+    return StepResult("ok", "Simulateur connecté" if simulated else f"{stats.board_label} connecté, firmware {stats.firmware}")
 
 
 def evaluate_autotest(m: Measurement) -> StepResult:
@@ -455,6 +475,11 @@ def evaluate_rev(m: Measurement, inst: Installation, cfg: Config) -> StepResult:
 
 
 def evaluate(step: Step, m: Measurement | None, inst: Installation, cfg: Config) -> StepResult:
+    result = _evaluate(step, m, inst, cfg)
+    return replace(result, summary=pin_text(result.summary, inst.ardyno), issues=issues_for_wiring(result.issues, inst))
+
+
+def _evaluate(step: Step, m: Measurement | None, inst: Installation, cfg: Config) -> StepResult:
     if step.key == "autotest":
         return evaluate_autotest(m)
     if step.key == "rest":
@@ -632,6 +657,23 @@ TREES: dict[str, Tree] = {
         "end_wiring": Node("Le capteur est compatible : le câblage est en cause.", problem="air_missing"),
     }),
 }
+
+
+def _ardyno_trees() -> dict[str, Tree]:
+    trees = {}
+    for key, tree in TREES.items():
+        special = shield_data.TREE_NODES.get(key)
+        nodes = ({name: Node(text, options, problem, hint) for name, (text, options, problem, hint) in special.items()}
+                 if special else {name: replace(n, text=pin_text(n.text, True)) for name, n in tree.nodes.items()})
+        trees[key] = Tree(tree.title, tree.start, nodes)
+    return trees
+
+
+ARDYNO_TREES = _ardyno_trees()
+
+
+def trees_for(inst: Installation) -> dict[str, Tree]:
+    return ARDYNO_TREES if inst.ardyno else TREES
 
 
 def node_text(text: str, inst: Installation, cfg: Config) -> str:

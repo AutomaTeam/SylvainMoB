@@ -44,10 +44,10 @@ def milestones(cfg: Config, has_real_run: bool) -> list[Milestone]:
     elif seen:
         steps.append(Milestone("firmware", "Mettre à jour le firmware",
                                f"L'UNO contient la version {seen}, ce logiciel fournit la {FIRMWARE_VERSION} : "
-                               "bouton « Téléverser le firmware ».", False, "wiring", "Téléverser", "error"))
+                               "page Câblage pour une R3, Arduino IDE pour une R4.", False, "wiring", "Téléverser", "error"))
     else:
         steps.append(Milestone("firmware", "Téléverser le firmware et connecter l'UNO",
-                               "Brancher l'UNO en USB, « Téléverser le firmware » (page Câblage), puis Connecter "
+                               "Brancher l'UNO en USB, « Téléverser » (page Câblage ; Arduino IDE pour une R4), puis Connecter "
                                "depuis le Tableau de bord.", False, "wiring", "Téléverser le firmware"))
 
     check = cfg.last_check or {}

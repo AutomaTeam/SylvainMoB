@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .ardyno import BOARDS, WIRINGS
 from .air import AirCalibration, compensate, parse_calibration
 from .engine_sensors import ADC_SUM_MAX, decode_max6675
 
@@ -54,6 +55,11 @@ class LinkStats:
     # Sonde lambda : None tant que l'Arduino n'a rien dit, puis l'état annoncé par #OK,LA
     lambda_on: bool | None = None
     received_l: int = 0
+    # Carte et câblage reconnus par le firmware 2.4 (#HW) ; vides avec un firmware plus ancien
+    board: str = ""
+    wiring: str = ""  # "ARDYNO" ou "CLASSIC"
+    wiring_forced: bool | None = None
+    wiring_evidence: int = 0  # 2 : confirmé par A0, 1 : D3 seule
     lambda_raw: int | None = None
     lambda_updated: float = 0.0
 
@@ -73,6 +79,11 @@ class LinkStats:
         if self.air_temp_c is None or time.monotonic() - self.air_updated > max_age_s:
             return None
         return self.air_temp_c, self.air_pressure_hpa
+
+    @property
+    def board_label(self) -> str:
+        """« Arduino UNO R4 Minima + carte ardyno », ou « Arduino UNO » si le firmware ne le dit pas."""
+        return BOARDS.get(self.board, "Arduino UNO") + (" + carte ardyno" if self.wiring == "ARDYNO" else "")
 
     @property
     def lost_link(self) -> int:
@@ -305,6 +316,8 @@ class StreamParser:
             stats.air_status = ""
             stats.air_temp_c = stats.air_pressure_hpa = None
             stats.engine_temp_status, stats.engine_temp_c = "", None
+            stats.board = stats.wiring = ""
+            stats.wiring_forced, stats.wiring_evidence = None, 0
             stats.lambda_on = False  # le firmware démarre sonde lambda coupée
             self._reset_received()
             self.ready.set()
@@ -335,6 +348,12 @@ class StreamParser:
                 stats.engine_temp_updated = time.monotonic()
         elif tag == "OK" and len(parts) == 3 and parts[1] == "LA":
             stats.lambda_on = parts[2] == "1"
+        elif tag == "HW":
+            _, board, wiring, choice, evidence = parts
+            if board not in BOARDS or wiring not in WIRINGS or choice not in ("AUTO", "FORCE"):
+                raise ValueError("ligne #HW illisible")
+            stats.wiring_evidence = int(evidence)
+            stats.board, stats.wiring, stats.wiring_forced = board, wiring, choice == "FORCE"
         elif tag == "CFG" and len(parts) == 3:
             stats.blanking_b, stats.blanking_r = int(parts[1]), int(parts[2])
         elif tag == "OK" and len(parts) > 1 and parts[1] == "RST":

@@ -19,6 +19,7 @@ from .config import Config
 CH_W = 735.499
 STOP_GAP_S = 2.5  # au-delà, le rouleau est considéré à l'arrêt ou le signal coupé
 RPM_GAP_S = 0.5
+SPARK_WINDOW = 12  # intervalles d'étincelles jugés ensemble pour reconnaître un moteur qui tourne
 
 
 @dataclass
@@ -350,12 +351,51 @@ def process_rpm(tb: np.ndarray, cfg: Config) -> RpmResult:
     return RpmResult(tm, instant, clean, valid, misfires, out_of_range)
 
 
-def rpm_on_grid(result: RpmResult, grid: np.ndarray, smoothing_s: float) -> np.ndarray:
+def engine_stop(result: RpmResult, sparks_per_rev: float) -> float:
+    """Instant de la dernière vraie étincelle : au-delà, le moteur est arrêté.
+
+    Moteur coupé, le fil bougie capte encore des parasites, et deux parasites rapprochés donnent un
+    régime plausible. Un moteur se reconnaît à ses étincelles qui se suivent sans trou, avec des
+    périodes voisines ; des parasites sont espacés au hasard. Le ronflement du secteur, lui, a la
+    régularité d'un quartz : il n'est écarté que s'il succède à un moteur, car un régime peut être stable.
+    """
+    tm, rpm = result.tm[result.valid], result.instant[result.valid]
+    if not len(tm):
+        return 0.0
+    period = 60.0 / (rpm * max(sparks_per_rev, 0.1))
+    n = SPARK_WINDOW
+    if len(tm) < n:
+        return float(tm[-1] + period[-1] / 2.0)
+    periods = sliding_window_view(period, n)
+    typical = np.median(periods, axis=1)
+    dense = tm[n - 1:] - tm[:len(tm) - n + 1] <= 2.0 * periods.sum(axis=1)
+    jumps = np.abs(np.diff(np.log(period)))
+    engine = dense & (np.median(sliding_window_view(jumps, n - 1), axis=1) < 0.15)
+    frequency = 1.0 / typical
+    mains = np.min([np.abs(frequency / hz - 1.0) for hz in (50.0, 60.0, 100.0, 120.0)], axis=0) < 0.006
+    mains &= np.ptp(periods, axis=1) < 0.01 * typical
+    if (engine & ~mains).any():
+        engine &= ~mains
+    if not engine.any():
+        return float(tm[-1] + period[-1] / 2.0)
+    start = int(np.flatnonzero(engine)[-1])
+    # La fenêtre peut mordre sur les premiers parasites : ils détonnent avec le reste
+    last = start + n - 1
+    while last > start and (abs(np.log(period[last] / typical[start])) > 0.3
+                            or tm[last] - tm[last - 1] > 2.5 * typical[start]):
+        last -= 1
+    return float(tm[last] + period[last] / 2.0)
+
+
+def rpm_on_grid(result: RpmResult, grid: np.ndarray, smoothing_s: float, stop: float | None = None) -> np.ndarray:
     rpm = np.zeros_like(grid)
     if not result.valid.any():
         return rpm
-    tm = result.tm[result.valid]
-    values = median_filter(result.instant[result.valid], size=5, mode="nearest")
+    kept = result.valid if stop is None else result.valid & (result.tm <= stop)
+    tm = result.tm[kept]
+    if not len(tm):
+        return rpm
+    values = median_filter(result.instant[kept], size=5, mode="nearest")
     step = grid[1] - grid[0] if len(grid) > 1 else 0.05
     edges = np.r_[grid - step / 2, grid[-1] + step / 2]
     counts, _ = np.histogram(tm, bins=edges)
@@ -371,6 +411,8 @@ def rpm_on_grid(result: RpmResult, grid: np.ndarray, smoothing_s: float) -> np.n
     left = np.abs(grid - tm[np.clip(nearest - 1, 0, len(tm) - 1)])
     right = np.abs(tm[np.clip(nearest, 0, len(tm) - 1)] - grid)
     rpm[np.minimum(left, right) > RPM_GAP_S] = 0.0
+    if stop is not None:
+        rpm[grid > stop] = 0.0
     return rpm
 
 
@@ -577,7 +619,7 @@ def analyse_run(t_b_us, t_r_us, cfg: Config, zone=None, link_lost: int = 0, rese
 
     # Moteur
     rpm_result = process_rpm(tb, cfg)
-    rpm = rpm_on_grid(rpm_result, grid, cfg.smoothing_s)
+    rpm = rpm_on_grid(rpm_result, grid, cfg.smoothing_s, engine_stop(rpm_result, cfg.sparks_per_rev))
     for t_value, count in _group_times(rpm_result.misfire_times):
         text = "Raté d'allumage corrigé par interpolation." if count == 1 else \
             f"{count} ratés d'allumage corrigés par interpolation."

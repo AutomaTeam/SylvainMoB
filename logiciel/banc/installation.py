@@ -12,10 +12,12 @@ Tout ici est sans interface, pour être testé seul.
 from __future__ import annotations
 
 import math
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 
 import numpy as np
 
+from . import ardyno as shield_data
+from .ardyno import pin_text
 from .config import Config
 from .engine_sensors import LAMBDA_SENSORS as _LAMBDA_SENSORS
 from .engine_sensors import TEMP_SENSORS as _TEMP_SENSORS
@@ -95,11 +97,18 @@ AIR_SENSORS = {"aucun": "Aucun", "module5v": "Module avec régulateur (accepte 5
 AIR_VCC = {"3v3": "3,3 V de l'UNO", "5v": "5 V de l'UNO"}
 TEMP_SENSORS = _TEMP_SENSORS
 LAMBDA_SENSORS = _LAMBDA_SENSORS
+SHIELDS = {"auto": "Détection automatique", "ardyno": "Carte ardyno", "aucun": "Câblage classique, sans carte"}
+ARDYNO_INPUTS = {"cap": "Pince (bornier Cap Engine RPM)", "hall": "Capteur Hall (bornier Hall Engine RPM)"}
 
 
 @dataclass
 class Installation:
     """Le montage tel qu'il est câblé. Les valeurs de résistance sont en ohms, 0 = absente."""
+
+    # Carte enfichée sur l'UNO. shield_seen : ce que le firmware a reconnu en dernier, utilisé en mode « auto »
+    shield: str = "auto"
+    shield_seen: bool = False
+    ardyno_input: str = "cap"
 
     # Étage bougie
     spark_pickup: str = "pince"
@@ -177,7 +186,7 @@ class Installation:
                 continue
         inst = cls(**values)
         # Un choix inconnu (fichier ancien ou modifié à la main) revient à la valeur par défaut
-        for name, choices in (("spark_pickup", SPARK_PICKUPS), ("spark_supply", SPARK_SUPPLIES),
+        for name, choices in (("shield", SHIELDS), ("ardyno_input", ARDYNO_INPUTS), ("spark_pickup", SPARK_PICKUPS), ("spark_supply", SPARK_SUPPLIES),
                               ("roller_sensor", ROLLER_SENSORS), ("roller_supply", ROLLER_SUPPLIES),
                               ("pullup_to", PULLUP_TARGETS), ("roller_cable", CABLES), ("engine", ENGINES),
                               ("air_sensor", AIR_SENSORS), ("air_vcc", AIR_VCC),
@@ -200,8 +209,22 @@ class Installation:
     def spark_isolated(self) -> bool:
         return self.spark_supply != "uno"
 
+    @property
+    def ardyno(self) -> bool:
+        """La carte ardyno est-elle en place, d'après le choix ou la détection ?"""
+        return self.shield == "ardyno" or (self.shield == "auto" and self.shield_seen)
+
+    def effective(self) -> Installation:
+        """Le montage électrique réel : l'ardyno remplace l'étage bougie, le rappel et le pont diviseur."""
+        if not self.ardyno:
+            return self
+        return replace(self, spark_pickup="pince", spark_pin="D2", spark_supply="uno", spark_gnd_tied=True,
+                       opto_pinout_pdf=False, pullup_ohm=shield_data.PULLUP_OHM, pullup_to="5v",
+                       divider_top_ohm=0.0, divider_bottom_ohm=0.0)
+
 
 PRESETS: dict[str, tuple[str, dict]] = {
+    "ardyno": ("Carte ardyno sur UNO R3 ou R4", {"shield": "ardyno"}),
     "conseille": ("Montage conseillé (schéma corrigé)", {}),
     "pdf": ("Schéma du cahier des charges, tel quel", {
         "spark_pin": "D3", "opto_pinout_pdf": True, "r4_ohm": 330.0, "r1_ohm": 100_000.0}),
@@ -245,6 +268,7 @@ def d3_voltage(inst: Installation, sensor_active: bool) -> float:
     Nœud S : sortie du capteur, rappelée vers le + par la résistance de rappel.
     Nœud D : la broche D3, reliée à S par la résistance haute du pont, à la masse par la basse.
     """
+    inst = inst.effective()
     vs = inst.sensor_voltage
     v_pu = vs if inst.pullup_to == "vs" else VCC
     g_pu, g_t, g_b, g_int = _g(inst.pullup_ohm), _g(inst.divider_top_ohm), _g(inst.divider_bottom_ohm), \
@@ -314,9 +338,11 @@ def expected_values(inst: Installation, cfg: Config) -> dict:
     """Valeurs du montage, pour les textes de l'assistant (« vous devez lire environ 4,1 V »)."""
     rest, active = d3_levels(inst)
     idle_hz = inst.idle_rpm * cfg.sparks_per_rev / 60.0
+    inst = inst.effective()
     return {
         "d3_rest": volts(rest), "d3_active": volts(active),
-        "d2_rest": volts(VCC), "d2_low": volts(d2_low_voltage(inst)),
+        "d2_rest": volts(0.0 if inst.ardyno else VCC),
+        "d2_low": volts(0.0 if inst.ardyno else d2_low_voltage(inst)),
         "led_ma": f"{led_current_ma(inst):.0f} mA",
         "sensor": inst.sensor.label, "sensor_v": volts(inst.sensor_voltage),
         "sensor_min": f"{inst.sensor.v_min:g} V", "sensor_range": f"{inst.sensor.range_mm:g} mm",
@@ -640,8 +666,49 @@ def _engine_sensor_checks(inst: Installation, out: list[Finding]) -> None:
                        "vérifier dans la notice du contrôleur.", "lambda", topic="moteur"))
 
 
+# Composants du montage classique que l'ardyno remplace
+_REPLACED_BY_ARDYNO = {"pullup", "divider", "iso_supply", "gnd_spark", "opto", "r1", "r2", "r3", "r4", "zener",
+                       "transistor"}
+
+
+def _ardyno_plan(inst: Installation, cfg: Config) -> list[Finding]:
+    plan = inst.effective()
+    out: list[Finding] = []
+    _roller_checks(plan, cfg, out)
+    _ground_checks(plan, out)
+    _noise_checks(plan, out)
+    _settings_checks(plan, cfg, out)
+    out = [f for f in out if f.anchor not in _REPLACED_BY_ARDYNO]
+    sensor = plan.sensor
+    if sensor.kind == "pnp":
+        out.append(Finding("error", "Capteur PNP : incompatible avec l'ardyno",
+                           "La borne S est rappelée au 5 V par la carte : il faut une sortie NPN, qui la tire à la "
+                           "masse. Un PNP y enverrait sa tension d'alimentation.", "sensor", topic="rouleau"))
+    elif sensor.kind == "npn" and plan.sensor_voltage > VCC:
+        out.append(Finding("warn", f"Capteur alimenté en {f'{plan.sensor_voltage:g}'.replace('.', ',')} V à côté de l'ardyno",
+                           "Ne reliez au bornier Roller RPM que le signal (S) et la masse (−), jamais ce + sur la "
+                           "borne +, qui est le 5 V de l'UNO. Mesurez d'abord la sortie du capteur seule : certains "
+                           "la rappellent à leur +V. Si le capteur est branché sur la borne +, choisissez « 5 V de "
+                           "l'UNO » dans l'onglet Rouleau.", "supply12", topic="rouleau"))
+    out.append(Finding("info", "Carte ardyno : rouleau sur D3, moteur sur D2",
+                       "Bornier Roller RPM pour le capteur du rouleau, "
+                       + ("Cap Engine RPM pour la pince du fil de bougie" if inst.ardyno_input == "cap" else
+                          "Hall Engine RPM pour le capteur du moteur")
+                       + ". La carte porte déjà les résistances et la mise en forme du signal : ni PC817, ni pont "
+                         "diviseur à ajouter.", "uno", topic="reglages"))
+    return out
+
+
 def check_plan(inst: Installation, cfg: Config) -> list[Finding]:
     """Tous les problèmes visibles sur le plan, les plus graves d'abord."""
+    if inst.ardyno:
+        out = _ardyno_plan(inst, cfg)
+        for finding in out:
+            finding.title, finding.detail = pin_text(finding.title, True), pin_text(finding.detail, True)
+        _air_checks(inst, out)
+        _engine_sensor_checks(inst, out)
+        out.sort(key=lambda f: LEVEL_ORDER[f.level])
+        return out
     out: list[Finding] = []
     _spark_checks(inst, out)
     _roller_checks(inst, cfg, out)
@@ -670,6 +737,19 @@ def apply_fix(key: str, inst: Installation, cfg: Config) -> str:
 
 def ground_plan(inst: Installation) -> list[tuple[str, list[str]]]:
     """Quelles masses relier ensemble, en clair : [(nom du point de masse, [ce qui doit y arriver])]."""
+    if inst.ardyno:
+        members = ["GND de l'UNO, relié par l'ardyno aux bornes − de ses borniers",
+                   f"GND du capteur du rouleau ({inst.sensor.wires.split('·')[1].strip()}) sur la borne − de Roller RPM"
+                   if "·" in inst.sensor.wires else "fil de masse du capteur sur la borne − de Roller RPM"]
+        if inst.roller_supply != "uno":
+            members.append("− de l'alimentation du capteur, sur cette même borne −")
+        members.append("masse du moteur sur la borne − de Cap Engine RPM" if inst.ardyno_input == "cap" else
+                       "GND du capteur du moteur sur la borne − de Hall Engine RPM")
+        if inst.roller_cable == "blinde1":
+            members.append("tresse du câble blindé (de ce côté seulement)")
+        if inst.air_sensor != "aucun":
+            members.append("GND du capteur d'air")
+        return [("Masse de l'UNO et de l'ardyno", members)]
     main = ["GND de l'UNO (point central)"]
     uno_side = ["émetteur du PC817 (broche 3)"] if inst.opto_used else []
     spark_side = ["émetteur du 2N2222", "anode de la Zener", "retour de la pince"]
@@ -767,6 +847,25 @@ class Cause:
 
 def causes_for(problem: str, inst: Installation, cfg: Config) -> list[Cause]:
     """Les causes possibles d'une panne, les plus probables d'après le plan en premier."""
+    if inst.ardyno:
+        return _ardyno_causes(problem, inst, cfg)
+    return _classic_causes(problem, inst, cfg)
+
+
+def _ardyno_causes(problem: str, inst: Installation, cfg: Config) -> list[Cause]:
+    if problem not in shield_data.CAUSES:
+        causes = _classic_causes(problem, inst.effective(), cfg)
+        return [Cause(pin_text(c.text, True), c.weight, c.anchor) for c in causes
+                if c.anchor not in _REPLACED_BY_ARDYNO]
+    ev = expected_values(inst, cfg)
+    levels = {f.anchor: f.level for f in check_plan(inst, cfg) if f.level in ("error", "warn")}
+    bonus = {"error": 6, "warn": 3}
+    causes = [Cause(text.format(**ev), weight + bonus.get(levels.get(anchor, ""), 0), anchor)
+              for text, weight, anchor in shield_data.CAUSES[problem]]
+    return sorted(causes, key=lambda c: -c.weight)
+
+
+def _classic_causes(problem: str, inst: Installation, cfg: Config) -> list[Cause]:
     findings = check_plan(inst, cfg)
     plan = {f.anchor for f in findings if f.level in ("error", "warn")}
     errors = {f.anchor for f in findings if f.level == "error"}

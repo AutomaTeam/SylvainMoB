@@ -4,7 +4,15 @@
  * Role : horodater les impulsions des capteurs et les envoyer au PC.
  * Aucun calcul de regime, couple ou puissance ici : tout est fait sur le PC.
  *
- * Cablage :
+ * Deux cablages, reconnus au demarrage (voir detectWiring) ou imposes par le PC :
+ *
+ * Carte ardyno (2STROKESTUFFING) enfichee sur l'UNO R3 ou R4 :
+ *   D2 (INT0)  <- bornier Roller RPM, rappel 1k au 5 V : front DESCENDANT au passage de l'aimant
+ *   D3 (INT1)  <- sortie du 555 (Cap ou Hall Engine RPM) : 0 V au repos, front MONTANT a l'etincelle,
+ *                 le creneau dure environ 2 ms
+ *   Autotest : relier D5 a D3 et D6 a D2.
+ *
+ * Cablage classique :
  *   D2 (INT0)  <- sortie optocoupleur PC817 (etincelle bougie)
  *   D3 (INT1)  <- capteur NJK-5002C via pont diviseur 3,3k / 2,2k (rouleau)
  *   D5         -> sortie autotest bougie   (relier a D2 pour l'autotest)
@@ -20,6 +28,9 @@
  *   R,12345890                        impulsion rouleau
  *   S,uptimeUs,nB,nR,rejB,rejR,perdus,maxTampon     etat, toutes les 500 ms
  *   #READY,... #PONG #OK,... #ERR,... #CFG,...      messages de service
+ *   #HW,<carte>,<cablage>,<choix>,<indice>          carte R3, R4, R4M (Minima) ou R4W (WiFi) ;
+ *                                                   ARDYNO ou CLASSIC ; AUTO ou FORCE ; indice : 2 = ardyno
+ *                                                   confirmee par A0, 1 = D3 seule, 0 = D3 au niveau haut
  *   #AIRCAL,<hex> #AIR,<hex> #AIR,absent            capteur d'air, mesures brutes
  *   #TEMP,<hex> #TEMP,absent                         thermocouple : mot brut du MAX6675, toutes les 500 ms
  *   L,12345678,4096                                  lambda : temps, somme de 8 lectures de A0 (20 par s)
@@ -29,6 +40,7 @@
  *   GET                  renvoie la configuration (et les coefficients du capteur d'air)
  *   SET BB <us>          anti-rebond bougie  (100 a 60000 us)
  *   SET BR <us>          anti-rebond rouleau (100 a 60000 us)
+ *   SET WI A / 1 / 0     cablage : detection automatique, ardyno impose, classique impose
  *   RST                  remet les compteurs a zero
  *   TEST <hzB> <hzR>     autotest sur D5/D6 en dixiemes de Hz (0 0 = arret)
  *   SET LA 1 / SET LA 0  envoi de la sonde lambda (A0 en l'air ne donne que du bruit : arret par defaut)
@@ -57,12 +69,12 @@ static void pollButton() {
 }
 #endif
 
-#define FIRMWARE_VERSION "2.3"
+#define FIRMWARE_VERSION "2.4"
 
 const uint32_t SERIAL_BAUD = 115200;
 
-const uint8_t PIN_BOUGIE = 2;   // INT0 sur UNO
-const uint8_t PIN_ROULEAU = 3;  // INT1 sur UNO
+const uint8_t PIN_INT0 = 2;  // bougie en cablage classique, rouleau avec l'ardyno
+const uint8_t PIN_INT1 = 3;  // rouleau en cablage classique, bougie (sortie du 555) avec l'ardyno
 const uint8_t PIN_TEST_BOUGIE = 5;
 const uint8_t PIN_TEST_ROULEAU = 6;
 const uint8_t PIN_ACTIVITY_LED = 13;
@@ -93,6 +105,12 @@ volatile uint32_t blankingBougieUs = BLANKING_BOUGIE_US;
 volatile uint32_t blankingRouleauUs = BLANKING_ROULEAU_US;
 volatile uint32_t lastBougieUs = 0;
 volatile uint32_t lastRouleauUs = 0;
+
+// Cablage en service
+volatile bool ardyno = false;
+bool wiringForced = false;   // impose par le PC : plus de detection
+uint8_t wiringEvidence = 0;  // 2 : D3 et A0 concordent, 1 : D3 seule, 0 : D3 au niveau haut
+uint32_t lastD3LowMs = 0;
 
 // Compteurs ecrits dans les ISR
 volatile uint32_t rejectedBougie = 0;
@@ -153,6 +171,11 @@ static inline void pushEvent(uint32_t packedEvent, bool roller) {
 
 void isrBougie() {
   uint32_t now = micros();
+  // Le 555 de l'ardyno tient son creneau 2 ms : s'il est deja retombe, c'est un parasite.
+  if (ardyno && digitalRead(PIN_INT1) == LOW) {
+    rejectedBougie++;
+    return;
+  }
   if ((uint32_t)(now - lastBougieUs) < blankingBougieUs) {
     rejectedBougie++;
     return;
@@ -165,7 +188,7 @@ void isrRouleau() {
   uint32_t now = micros();
   // Une vraie impulsion du capteur dure au moins 100 us : si la broche est
   // deja remontee en entrant dans l'ISR, c'est un parasite d'allumage.
-  if (digitalRead(PIN_ROULEAU) == HIGH) {
+  if (digitalRead(ardyno ? PIN_INT0 : PIN_INT1) == HIGH) {
     rejectedRouleau++;
     return;
   }
@@ -182,6 +205,70 @@ static void sendReady() {
   Serial.print(F(FIRMWARE_VERSION));
   Serial.print(',');
   Serial.println(SERIAL_BAUD);
+}
+
+static void sendHardware() {
+#if defined(ARDUINO_MINIMA) || defined(ARDUINO_UNOR4_MINIMA)
+  Serial.print(F("#HW,R4M,"));
+#elif defined(ARDUINO_UNOWIFIR4) || defined(ARDUINO_UNOR4_WIFI)
+  Serial.print(F("#HW,R4W,"));
+#elif defined(BANC_R4)
+  Serial.print(F("#HW,R4,"));
+#else
+  Serial.print(F("#HW,R3,"));
+#endif
+  Serial.print(ardyno ? F("ARDYNO,") : F("CLASSIC,"));
+  Serial.print(wiringForced ? F("FORCE,") : F("AUTO,"));
+  Serial.println(wiringEvidence);
+}
+
+// ---- Cablage : ardyno ou classique ---------------------------------------
+
+static void applyWiring(bool useArdyno) {
+  detachInterrupt(digitalPinToInterrupt(PIN_INT0));
+  detachInterrupt(digitalPinToInterrupt(PIN_INT1));
+  ardyno = useArdyno;
+  lastD3LowMs = millis();
+  if (useArdyno) {
+    attachInterrupt(digitalPinToInterrupt(PIN_INT0), isrRouleau, FALLING);
+    attachInterrupt(digitalPinToInterrupt(PIN_INT1), isrBougie, RISING);
+  } else {
+    attachInterrupt(digitalPinToInterrupt(PIN_INT0), isrBougie, FALLING);
+    attachInterrupt(digitalPinToInterrupt(PIN_INT1), isrRouleau, FALLING);
+  }
+}
+
+// Le 555 de l'ardyno tient D3 a 0 V, sauf 2 ms par etincelle. En cablage classique, D3 est au
+// niveau haut, sauf si un aimant est arrete devant le capteur du rouleau : ce cas est rattrape
+// par watchWiring(). Certaines ardyno ont aussi un pont diviseur vers la masse sur A0.
+// La lecture est passive : aucune broche n'est pilotee.
+static bool detectWiring() {
+  uint8_t low = 0;
+  for (uint8_t i = 0; i < 100; i++) {
+    if (digitalRead(PIN_INT1) == LOW) low++;
+    delayMicroseconds(600);
+  }
+  wiringEvidence = 0;
+  if (low > 50) {
+    pinMode(PIN_LAMBDA, INPUT_PULLUP);
+    delay(2);
+    wiringEvidence = digitalRead(PIN_LAMBDA) == LOW ? 2 : 1;
+    pinMode(PIN_LAMBDA, INPUT);
+  }
+  return wiringEvidence != 0;
+}
+
+// Ardyno reconnue par D3 seule, puis D3 haute plus de 50 ms : un creneau du 555 n'en dure que 2.
+// C'etait donc un cablage classique avec un aimant arrete devant le capteur.
+static void watchWiring(uint32_t nowMs) {
+  if (!ardyno || wiringForced || wiringEvidence != 1) return;
+  if (digitalRead(PIN_INT1) == LOW) {
+    lastD3LowMs = nowMs;
+  } else if ((uint32_t)(nowMs - lastD3LowMs) > 50) {
+    wiringEvidence = 0;
+    applyWiring(false);
+    sendHardware();
+  }
 }
 
 static void sendConfig() {
@@ -446,9 +533,9 @@ static void sendLambda() {
 
 // Au repos, les sorties d'autotest sont en haute impedance : un fil oublie entre
 // D5 et D2 ne peut pas se battre avec le capteur.
-static void setTestOutput(uint8_t pin, bool active) {
+static void setTestOutput(uint8_t pin, bool active, uint8_t idle) {
   if (active) {
-    digitalWrite(pin, HIGH);
+    digitalWrite(pin, idle);
     pinMode(pin, OUTPUT);
   } else {
     pinMode(pin, INPUT);
@@ -461,7 +548,20 @@ static void handleCommand(char *line) {
     Serial.println(F(FIRMWARE_VERSION));
   } else if (strcmp(line, "GET") == 0) {
     sendConfig();
+    sendHardware();
     sendAirCalibration();
+  } else if (strncmp(line, "SET WI ", 7) == 0 && line[7] != '\0' && line[8] == '\0' && strchr("A01", line[7])) {
+    wiringForced = line[7] != 'A';
+    bool wanted = line[7] == '1';
+    if (wiringForced) {
+      wiringEvidence = 0;
+    } else {
+      wanted = detectWiring();
+    }
+    if (wanted != ardyno) {
+      applyWiring(wanted);
+    }
+    sendHardware();
   } else if (strcmp(line, "RST") == 0) {
     resetCounters();
     Serial.println(F("#OK,RST"));
@@ -489,8 +589,8 @@ static void handleCommand(char *line) {
     *separator = '\0';
     testPeriodBougieUs = testPeriodFromTenthHz(atol(line + 5));
     testPeriodRouleauUs = testPeriodFromTenthHz(atol(separator + 1));
-    setTestOutput(PIN_TEST_BOUGIE, testPeriodBougieUs != 0);
-    setTestOutput(PIN_TEST_ROULEAU, testPeriodRouleauUs != 0);
+    setTestOutput(PIN_TEST_BOUGIE, testPeriodBougieUs != 0, ardyno ? LOW : HIGH);
+    setTestOutput(PIN_TEST_ROULEAU, testPeriodRouleauUs != 0, HIGH);
     nextTestBougieUs = micros();
     nextTestRouleauUs = micros();
     Serial.println(F("#OK,TEST"));
@@ -517,18 +617,18 @@ static void readCommands() {
   }
 }
 
-static inline void pulseIfDue(uint8_t pin, uint32_t period, uint32_t &next) {
+static inline void pulseIfDue(uint8_t pin, uint32_t period, uint32_t &next, uint8_t idle) {
   if (period != 0 && (int32_t)(micros() - next) >= 0) {
     next += period;
-    digitalWrite(pin, LOW);
+    digitalWrite(pin, idle == HIGH ? LOW : HIGH);
     delayMicroseconds(150);
-    digitalWrite(pin, HIGH);
+    digitalWrite(pin, idle);
   }
 }
 
 void setup() {
-  pinMode(PIN_BOUGIE, INPUT_PULLUP);
-  pinMode(PIN_ROULEAU, INPUT_PULLUP);
+  pinMode(PIN_INT0, INPUT_PULLUP);
+  pinMode(PIN_INT1, INPUT_PULLUP);
   pinMode(PIN_ACTIVITY_LED, OUTPUT);
 
 #ifdef BANC_R4
@@ -536,15 +636,15 @@ void setup() {
   pinMode(PIN_BUTTON, INPUT_PULLUP);
 #endif
   Serial.begin(SERIAL_BAUD);
+  delay(20);  // le 555 peut lancer un creneau a la mise sous tension
+  applyWiring(detectWiring());
 #ifndef BANC_R4
   sendReady();
   sendConfig();
+  sendHardware();
   airSetup();
 #endif
   tempSetup();
-
-  attachInterrupt(digitalPinToInterrupt(PIN_BOUGIE), isrBougie, FALLING);
-  attachInterrupt(digitalPinToInterrupt(PIN_ROULEAU), isrRouleau, FALLING);
 }
 
 void loop() {
@@ -558,8 +658,13 @@ void loop() {
   }
   if (!online) {
     online = true;
+    if (!wiringForced) {
+      bool found = detectWiring();
+      if (found != ardyno) applyWiring(found);
+    }
     sendReady();
     sendConfig();
+    sendHardware();
     airSetup();
   }
 #endif
@@ -595,8 +700,10 @@ void loop() {
 
   digitalWrite(PIN_ACTIVITY_LED, (uint32_t)(nowMs - lastEventMs) < LED_FLASH_MS ? HIGH : LOW);
 
-  pulseIfDue(PIN_TEST_BOUGIE, testPeriodBougieUs, nextTestBougieUs);
-  pulseIfDue(PIN_TEST_ROULEAU, testPeriodRouleauUs, nextTestRouleauUs);
+  watchWiring(nowMs);
+
+  pulseIfDue(PIN_TEST_BOUGIE, testPeriodBougieUs, nextTestBougieUs, ardyno ? LOW : HIGH);
+  pulseIfDue(PIN_TEST_ROULEAU, testPeriodRouleauUs, nextTestRouleauUs, HIGH);
 
   if (airAddress != 0 && (uint32_t)(nowMs - lastAirMs) >= AIR_PERIOD_MS) {
     lastAirMs = nowMs;

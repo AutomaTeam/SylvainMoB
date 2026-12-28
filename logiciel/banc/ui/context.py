@@ -26,6 +26,7 @@ class AppContext(QObject):
     link_changed = Signal()
     toast = Signal(str)
     health_changed = Signal()  # alertes de la surveillance du montage
+    wiring_changed = Signal()  # carte ou câblage annoncés par le firmware
     show_alerts = Signal()  # ouvrir le détail des alertes (page Dépannage)
 
     def __init__(self) -> None:
@@ -76,6 +77,13 @@ class AppContext(QObject):
         self.result = result or run.analyse()
         self.source_name = run.name
         self.run_opened.emit()
+
+    def set_favorite(self, path: str | Path, favorite: bool) -> None:
+        """Lève OSError ou ValueError si le fichier du tir ne peut pas être modifié."""
+        storage.set_favorite(Path(path), favorite)
+        if self.run is not None and self.run.path is not None and Path(self.run.path) == Path(path):
+            self.run.favorite = favorite
+        self.library_changed.emit()
 
     def open_table_file(self, path: str | Path) -> None:
         """Relit un fichier CSV ou Excel. Lève ValueError s'il n'est pas exploitable."""

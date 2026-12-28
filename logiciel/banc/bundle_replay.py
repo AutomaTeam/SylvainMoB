@@ -133,7 +133,7 @@ def report(bundle: Bundle) -> str:
     if bundle.stream:
         replays = replay_stream(bundle.stream, cfg)
         lines += [f"Flux brut : {bundle.stream.get('duration_s', 0):.0f} s, {len(bundle.stream.get('t_b', []))} "
-                  f"impulsions D2, {len(bundle.stream.get('t_r', []))} impulsions D3, {len(replays)} fenêtres", ""]
+                  f"impulsions bougie, {len(bundle.stream.get('t_r', []))} impulsions rouleau, {len(replays)} fenêtres", ""]
         states = Counter(STATE_LABELS.get(r.state, r.state) for r in replays)
         lines.append("États du banc : " + ", ".join(f"{name} {count}" for name, count in states.most_common()))
         problems = Counter(p for r in replays for p in r.problems)

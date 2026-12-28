@@ -56,9 +56,14 @@ def summary_text(cfg: Config, stats: LinkStats | None, connected: bool, simulate
     else:
         lines.append("Liaison : non connecté")
     if stats is not None and connected:
-        lines += [f"  firmware annoncé : {stats.firmware or 'pas encore'}",
-                  f"  impulsions reçues : D2 {stats.received_b}, D3 {stats.received_r}",
-                  f"  fronts rejetés : D2 {stats.rejected_b}, D3 {stats.rejected_r}",
+        inst = Installation.from_dict(cfg.installation)
+        spark, roller = ("D3", "D2") if inst.ardyno else ("D2", "D3")
+        lines += [f"  carte : {stats.board_label}"
+                  + (f" (câblage {stats.wiring}, {'imposé' if stats.wiring_forced else 'détecté'}, indice "
+                     f"{stats.wiring_evidence})" if stats.wiring else " (modèle non annoncé par le firmware)"),
+                  f"  firmware annoncé : {stats.firmware or 'pas encore'}",
+                  f"  impulsions reçues : bougie {spark} {stats.received_b}, rouleau {roller} {stats.received_r}",
+                  f"  fronts rejetés : bougie {spark} {stats.rejected_b}, rouleau {roller} {stats.rejected_r}",
                   f"  pertes : tampon {stats.lost_buffer}, USB {stats.lost_link}, lignes illisibles {stats.corrupted}",
                   f"  redémarrages : {stats.resets}",
                   f"  anti-rebonds dans l'UNO : bougie {stats.blanking_b} µs, rouleau {stats.blanking_r} µs"]

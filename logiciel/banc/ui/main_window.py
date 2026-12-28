@@ -99,6 +99,7 @@ class MainWindow(QMainWindow):
 
         self._tick_count = 0
         self._alert_keys: set[str] = set()
+        self._wiring_state: tuple = ()
         self.timer = QTimer(self)
         self.timer.setInterval(33)
         self.timer.timeout.connect(self._tick)
@@ -251,6 +252,8 @@ class MainWindow(QMainWindow):
             cfg = self.ctx.cfg
             link.sync_blanking(cfg)
             link.sync_lambda(cfg)
+            link.sync_wiring(cfg)
+            self._follow_wiring(link)
             if link.connected and not link.simulated and link.stats.firmware and cfg.firmware_seen != link.stats.firmware:
                 cfg.firmware_seen = link.stats.firmware
                 self.ctx.save_config()
@@ -267,6 +270,20 @@ class MainWindow(QMainWindow):
             # Une mesure de la vérification guidée continue même si l'on change de page
             if self.current_page() is self.troubleshoot or self.troubleshoot.busy:
                 self.troubleshoot.tick()
+
+    def _follow_wiring(self, link) -> None:
+        """La carte reconnue par le firmware passe dans le plan, sauf pendant un tir."""
+        stats = link.stats
+        state = (link.connected, stats.board, stats.wiring, stats.wiring_forced)
+        if state == self._wiring_state or self.ctx.recorder.state == RunRecorder.RECORDING:
+            return
+        self._wiring_state = state
+        seen = link.adopt_wiring(self.ctx.cfg)
+        if seen is not None:
+            self.ctx.save_config()
+            self.ctx.toast.emit(f"{stats.board_label} reconnue : rouleau sur D2, moteur sur D3" if seen else
+                                "Câblage classique reconnu : bougie sur D2, rouleau sur D3")
+        self.ctx.wiring_changed.emit()
 
     def _update_status(self, link) -> None:
         if link.connected:

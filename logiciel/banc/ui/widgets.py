@@ -441,7 +441,7 @@ class PlotCard(QFrame):
         layout.setContentsMargins(12, 9, 12, 8)
         layout.setSpacing(4)
         header = QHBoxLayout()
-        label = QLabel(title)
+        self.title = label = QLabel(title)
         label.setObjectName("CardTitle")
         self.readout = QLabel("")
         self.readout.setObjectName("Readout")
